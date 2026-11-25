@@ -142,7 +142,7 @@ def test_every_section_renders(client):
         sync_metrika(conn, FakeMetrikaClient(goals, data, humans_share=0.8), 42, frozenset({1}), "lastsign",
                      since=aug, until=date(2026, 9, 30), today=date(2026, 10, 2), log=lambda _: None)
     for path in ("/", "/traffic", "/traffic?tab=geo", "/traffic?tab=time", "/traffic?tab=sources", "/leads",
-                 "/search", "/pf", "/recs", "/report", "/sales", "/email", "/keywords", "/seo",
+                 "/search", "/pf", "/recs", "/report", "/sales", "/email", "/keywords", "/seo", "/strategy",
                  "/keywords/detail?k=ткань", "/demand", "/maps", "/status", "/traffic?tab=content",
                  "/traffic?tab=audience", "/traffic?tab=tech"):
         page = client.get(path, params={"month": "2026-09"})
@@ -249,6 +249,30 @@ def test_seo_assistant_page_and_buttons(client):
     assert foreign.status_code == 403
     with db.connect(TEST_DATABASE_URL) as conn:
         assert conn.execute("SELECT count(*) FROM seo_recs WHERE status = 'done'").fetchone()[0] == 1
+
+
+@needs_db
+def test_strategy_page_edits(client):
+    sep = date(2026, 9, 1)
+    data = {("month", "total"): [(sep, [], [1000, 800, 2500, 20.0, 2.5, 150.0], {})]}
+    with db.connect(TEST_DATABASE_URL) as conn:
+        sync_metrika(conn, FakeMetrikaClient([], data), 42, frozenset(), "lastsign",
+                     since=sep, until=date(2026, 9, 30), today=date(2026, 10, 2), log=lambda _: None)
+    text = client.get("/strategy").text
+    assert "Стратегия маркетинга на 2027 год" in text and "SEO: поиск Яндекса" in text and "не построен" not in text
+    with db.connect(TEST_DATABASE_URL) as conn:
+        goal = conn.execute("SELECT item_id FROM strategy_items WHERE kind = 'goal' ORDER BY item_id LIMIT 1").fetchone()[0]
+    saved = client.post("/strategy/action", data={"site": "42", "y": "2027", "action": "save", "item": str(goal),
+                                                  "title": "Выручка digital +30%"}, follow_redirects=False)
+    assert saved.status_code == 303
+    added = client.post("/strategy/action", data={"site": "42", "y": "2027", "period": "q3", "action": "add",
+                                                  "kind": "kpi_block", "title": "Маркетплейсы", "weight": "20"},
+                        follow_redirects=False)
+    assert added.status_code == 303 and "period=q3" in added.headers["location"]
+    text = client.get(added.headers["location"].split("#")[0]).text
+    assert "Добавлено." in text and "Маркетплейсы" in text and "Выручка digital +30%" in client.get("/strategy").text
+    assert client.post("/strategy/action", data={"site": "42", "action": "delete", "item": str(goal)},
+                       headers={"Origin": "https://evil.example"}).status_code == 403
 
 
 @needs_db

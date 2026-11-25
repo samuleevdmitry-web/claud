@@ -1,0 +1,238 @@
+{% extends "base.html" %}
+{% block title %}Стратегия {{ year }}{% endblock %}
+
+{% macro hidden(item=None) %}
+  <input type="hidden" name="site" value="{{ f.counter_id }}"><input type="hidden" name="y" value="{{ year }}">
+  <input type="hidden" name="period" value="{{ period }}">
+  {% if item %}<input type="hidden" name="item" value="{{ item.item_id }}">{% endif %}
+{% endmacro %}
+
+{% macro del_form(item, label="Удалить") %}
+  <form method="post" action="/strategy/action" class="inline-form">
+    {{ hidden(item) }}<input type="hidden" name="action" value="delete">
+    <button type="submit" class="link-button danger">{{ label }}</button>
+  </form>
+{% endmacro %}
+
+{% macro num(v, unit) %}{% if v is none %}—{% elif unit == '%' %}{{ v|dec }}%{% elif unit == '₽' %}{{ v|int }} ₽{% else %}{{ v|int }}{% endif %}{% endmacro %}
+
+{% macro metric_form(m=None, channel=None) %}
+  {% set b = m.body if m else {} %}
+  <form method="post" action="/strategy/action" class="edit-form">
+    {{ hidden(m) }}
+    {% if m %}<input type="hidden" name="action" value="save">
+    {% else %}<input type="hidden" name="action" value="add"><input type="hidden" name="kind" value="metric">
+      <input type="hidden" name="parent" value="{{ channel.item_id }}">{% endif %}
+    <label class="wide">Показатель <input type="text" name="title" value="{{ m.title if m else '' }}" placeholder="пусто — как у показателя из данных"></label>
+    <label>Откуда факт
+      <select name="metric">
+        <option value="">вносится вручную</option>
+        {% for key, spec in metrics_catalog.items() %}<option value="{{ key }}" {% if b.metric == key %}selected{% endif %}>из данных: {{ spec.title }}</option>{% endfor %}
+      </select></label>
+    <label>Единица <input type="text" name="unit" value="{{ b.unit or '' }}" size="8"></label>
+    <label>Лучше
+      <select name="direction"><option value="up" {% if b.direction != 'down' %}selected{% endif %}>больше</option>
+        <option value="down" {% if b.direction == 'down' %}selected{% endif %}>меньше</option></select></label>
+    <label>База вручную <input type="text" name="baseline" value="{{ b.baseline or '' }}" size="8" placeholder="из данных"></label>
+    {% for q in quarters %}
+    <label>План {{ q|upper }} <input type="text" name="t_{{ q }}" value="{{ b['t_' ~ q] or '' }}" size="7" placeholder="+15% или 1200"></label>
+    {% endfor %}
+    {% for q in quarters %}
+    <label>Факт {{ q|upper }} <input type="text" name="a_{{ q }}" value="{{ b['a_' ~ q] or '' }}" size="7" placeholder="если не из данных"></label>
+    {% endfor %}
+    <label class="wide">Примечание <input type="text" name="note" value="{{ b.note or '' }}"></label>
+    <button type="submit">{{ 'Сохранить' if m else 'Добавить цель' }}</button>
+  </form>
+{% endmacro %}
+
+{% block content %}
+{% if message %}<div class="alert alert-ok" role="status"><span class="alert-icon" aria-hidden="true">✓</span><span>{{ message }}</span></div>{% endif %}
+
+<section class="card">
+  <div class="report-head">
+    <div>
+      <div class="chart-title">Стратегия маркетинга на {{ year }} год</div>
+      <p class="note">Стартовая версия — предложение ассистента по данным дашборда (спрос Вордстата по направлениям,
+        поиск, рассылки, заказы 1С) и KPI 2026 года. Всё правится: тексты, поля, цели, планы, KPI. План по цели — число
+        или рост к тому же кварталу прошлого года («+15%»); факт по целям, связанным с данными, считается сам.</p>
+    </div>
+    {% if years|length > 1 %}
+    <nav class="segmented" aria-label="Год">{% for y in years %}
+      <a href="/strategy{{ f.query(y=y) }}" {% if y == year %}aria-current="page"{% endif %}>{{ y }}</a>{% endfor %}</nav>
+    {% endif %}
+  </div>
+</section>
+
+<h2 id="goals">Главные цели года</h2>
+{% guard "Главные цели года" %}
+<div class="card">
+  <ol class="goals">
+    {% for g in goals %}
+    <li id="item-{{ g.item_id }}">{{ g.title }}
+      <details class="inline-edit"><summary>изменить</summary>
+        <form method="post" action="/strategy/action" class="edit-form">{{ hidden(g) }}<input type="hidden" name="action" value="save">
+          <label class="wide">Цель <textarea name="title" rows="2">{{ g.title }}</textarea></label><button type="submit">Сохранить</button></form>
+        {{ del_form(g) }}
+      </details>
+    </li>
+    {% endfor %}
+  </ol>
+  <form method="post" action="/strategy/action" class="inline-form">
+    {{ hidden() }}<input type="hidden" name="action" value="add"><input type="hidden" name="kind" value="goal">
+    <label class="wide">Новая цель года <input type="text" name="title" required></label><button type="submit">Добавить</button>
+  </form>
+</div>
+{% endguard %}
+
+<h2 id="channels">Каналы</h2>
+{% for ch in channels %}
+{% guard "Канал «" ~ ch.title ~ "»" %}
+<section class="card channel" id="item-{{ ch.item_id }}">
+  <h3>{{ ch.title }}</h3>
+  <div class="channel-grid">
+    <div><div class="label-small">Цель</div>{% for l in ch.goal_lines %}<p>{{ l }}</p>{% else %}<p class="muted">—</p>{% endfor %}</div>
+    <div><div class="label-small">Что делаем</div><ul>{% for l in ch.action_lines %}<li>{{ l }}</li>{% else %}<li class="muted">—</li>{% endfor %}</ul></div>
+    <div><div class="label-small">Как</div><ul>{% for l in ch.how_lines %}<li>{{ l }}</li>{% else %}<li class="muted">—</li>{% endfor %}</ul></div>
+  </div>
+  {% if ch.fields %}
+  <dl class="fields">
+    {% for x in ch.fields %}
+    <div id="item-{{ x.item_id }}"><dt>{{ x.title }}</dt><dd>{{ x.body.value or '—' }}
+      <details class="inline-edit"><summary>изменить</summary>
+        <form method="post" action="/strategy/action" class="edit-form">{{ hidden(x) }}<input type="hidden" name="action" value="save">
+          <label>Поле <input type="text" name="title" value="{{ x.title }}"></label>
+          <label class="wide">Значение <input type="text" name="value" value="{{ x.body.value or '' }}"></label>
+          <button type="submit">Сохранить</button></form>
+        {{ del_form(x) }}
+      </details></dd></div>
+    {% endfor %}
+  </dl>
+  {% endif %}
+
+  {% if ch.metrics %}
+  <div class="table-scroll">
+  <table class="metrics-table">
+    <thead><tr><th>Цель</th>{% for q in quarters %}<th class="num">{{ q|upper }} {{ year }}<div class="small muted">факт / план</div></th>{% endfor %}<th></th></tr></thead>
+    <tbody>{% for m in ch.metrics %}
+      <tr id="item-{{ m.item_id }}">
+        <td><strong>{{ m.title }}</strong>{% if m.body.unit %} <span class="muted small">{{ m.body.unit }}</span>{% endif %}
+          <div class="muted small">{% if m.spec %}факт из данных{% else %}факт вручную{% endif %}{% if m.direction == 'down' %} · меньше — лучше{% endif %}{% if m.body.note %} · {{ m.body.note }}{% endif %}</div></td>
+        {% for c in m.quarters %}
+        <td class="num">
+          {% if c.future %}<span class="muted">—</span>{% else %}{{ num(c.fact, m.body.unit) }}{% endif %}
+          <div class="small muted">план {{ num(c.plan, m.body.unit) }}{% if c.plan_text and c.plan_text[0] in '+-' %} ({{ c.plan_text }}){% endif %}</div>
+          {% if c.base is not none %}<div class="small muted">{{ year - 1 }}: {{ num(c.base, m.body.unit) }}</div>{% endif %}
+          {% if c.pct is not none %}<span class="verdict-badge tone-{{ 'good' if c.pct >= 100 else ('neutral' if c.running else 'bad') }}">{{ c.pct|dec(0) }}%{% if c.running %} · идёт{% endif %}</span>{% endif %}
+        </td>
+        {% endfor %}
+        <td><details class="inline-edit"><summary>изменить</summary>{{ metric_form(m) }}{{ del_form(m) }}</details></td>
+      </tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+
+  <div class="channel-actions">
+    <details class="inline-edit"><summary>Изменить канал</summary>
+      <form method="post" action="/strategy/action" class="edit-form">{{ hidden(ch) }}<input type="hidden" name="action" value="save">
+        <label class="wide">Канал <input type="text" name="title" value="{{ ch.title }}"></label>
+        <label class="wide">Цель <textarea name="goal" rows="2">{{ ch.body.goal or '' }}</textarea></label>
+        <label class="wide">Что делаем (каждый пункт с новой строки) <textarea name="actions" rows="6">{{ ch.body.actions or '' }}</textarea></label>
+        <label class="wide">Как (каждый пункт с новой строки) <textarea name="how" rows="4">{{ ch.body.how or '' }}</textarea></label>
+        <button type="submit">Сохранить</button></form>
+      {{ del_form(ch, "Удалить канал") }}
+    </details>
+    <details class="inline-edit"><summary>Добавить поле</summary>
+      <form method="post" action="/strategy/action" class="edit-form">{{ hidden() }}<input type="hidden" name="action" value="add">
+        <input type="hidden" name="kind" value="field"><input type="hidden" name="parent" value="{{ ch.item_id }}">
+        <label>Поле <input type="text" name="title" required placeholder="например, Бюджет"></label>
+        <label class="wide">Значение <input type="text" name="value"></label><button type="submit">Добавить</button></form>
+    </details>
+    <details class="inline-edit"><summary>Добавить цель (показатель)</summary>{{ metric_form(None, ch) }}</details>
+  </div>
+</section>
+{% endguard %}
+{% endfor %}
+<div class="card">
+  <form method="post" action="/strategy/action" class="inline-form">
+    {{ hidden() }}<input type="hidden" name="action" value="add"><input type="hidden" name="kind" value="channel">
+    <label class="wide">Новый канал <input type="text" name="title" required placeholder="например, Маркетплейсы"></label><button type="submit">Добавить канал</button>
+  </form>
+</div>
+
+<h2 id="kpi">KPI <span class="h2-note">как в листе KPI: блоки с долей, пункты с долей, результат, срок, выполнено 1/0 или %</span></h2>
+{% guard "KPI" %}
+<nav class="tabs" aria-label="Период KPI">
+  {% for key, title in periods.items() %}
+  <a href="/strategy{{ f.query(y=year, period=key) }}#kpi" {% if key == period %}aria-current="page"{% endif %}>{{ title }}{% if period_counts[key] %} · {{ period_counts[key] }}{% endif %}</a>
+  {% endfor %}
+</nav>
+<div class="card table-card">
+  <div class="report-head">
+    <div class="chart-title">KPI · {{ periods[period] }} {{ year }}</div>
+    <div class="small">Сумма долей блоков: <strong class="{{ 'bad' if kpi_total.weight and kpi_total.weight != 100 else '' }}">{{ kpi_total.weight|dec(0) }}%</strong>
+      {% if kpi_total.score is not none %} · выполнение: <strong>{{ kpi_total.score|dec(0) }}%</strong>{% endif %}</div>
+  </div>
+  {% if blocks %}
+  <table class="kpi-table">
+    <thead><tr><th>KPI</th><th class="num">Доля</th><th>Результат</th><th>Срок</th><th class="num">Выполнено</th><th>Комментарий</th><th></th></tr></thead>
+    {% for b in blocks %}
+    <tbody id="item-{{ b.item_id }}">
+      <tr class="total"><td>{{ b.title }}</td><td class="num">{{ b.body.weight or '' }}%</td>
+        <td colspan="2" class="muted small">{% if b.items_weight %}пункты: {{ b.items_weight|dec(0) }}%{% endif %}</td>
+        <td class="num">{% if b.done_pct is not none %}{{ b.done_pct|dec(0) }}%{% endif %}</td><td></td>
+        <td><details class="inline-edit"><summary>изменить</summary>
+          <form method="post" action="/strategy/action" class="edit-form">{{ hidden(b) }}<input type="hidden" name="action" value="save">
+            <label class="wide">Блок <input type="text" name="title" value="{{ b.title }}"></label>
+            <label>Доля, % <input type="text" name="weight" value="{{ b.body.weight or '' }}" size="5"></label><button type="submit">Сохранить</button></form>
+          {{ del_form(b, "Удалить блок") }}</details></td></tr>
+      {% for i in b.rows %}
+      <tr id="item-{{ i.item_id }}"><td>{{ i.title }}</td><td class="num">{{ i.body.weight or '' }}%</td><td>{{ i.body.result or '' }}</td>
+        <td>{{ i.body.deadline or '' }}</td><td class="num">{{ i.body.done or '' }}</td><td class="small">{{ i.body.comment or '' }}</td>
+        <td><details class="inline-edit"><summary>изменить</summary>
+          <form method="post" action="/strategy/action" class="edit-form">{{ hidden(i) }}<input type="hidden" name="action" value="save">
+            <label class="wide">KPI <textarea name="title" rows="2">{{ i.title }}</textarea></label>
+            <label>Доля, % <input type="text" name="weight" value="{{ i.body.weight or '' }}" size="5"></label>
+            <label class="wide">Результат <input type="text" name="result" value="{{ i.body.result or '' }}"></label>
+            <label>Срок <input type="text" name="deadline" value="{{ i.body.deadline or '' }}" size="12"></label>
+            <label>Выполнено <input type="text" name="done" value="{{ i.body.done or '' }}" size="5" placeholder="1, 0 или 50%"></label>
+            <label class="wide">Комментарий <input type="text" name="comment" value="{{ i.body.comment or '' }}"></label>
+            <button type="submit">Сохранить</button></form>
+          {{ del_form(i) }}</details></td></tr>
+      {% endfor %}
+      <tr><td colspan="7"><details class="inline-edit"><summary>добавить пункт в «{{ b.title }}»</summary>
+        <form method="post" action="/strategy/action" class="inline-form">{{ hidden() }}<input type="hidden" name="action" value="add">
+          <input type="hidden" name="kind" value="kpi_item"><input type="hidden" name="parent" value="{{ b.item_id }}">
+          <label class="wide">Новый пункт <input type="text" name="title" required></label>
+          <label>Доля, % <input type="text" name="weight" size="4"></label>
+          <label class="wide">Результат <input type="text" name="result"></label>
+          <label>Срок <input type="text" name="deadline" size="10"></label>
+          <button type="submit" class="secondary">Добавить пункт</button></form></details></td></tr>
+    </tbody>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">На этот период KPI пока нет: добавьте блок или скопируйте из другого периода.</p>{% endif %}
+  <div class="rec-forms">
+    <form method="post" action="/strategy/action" class="inline-form">{{ hidden() }}<input type="hidden" name="action" value="add">
+      <input type="hidden" name="kind" value="kpi_block">
+      <label class="wide">Новый блок KPI <input type="text" name="title" required placeholder="например, DIGITAL"></label>
+      <label>Доля, % <input type="text" name="weight" size="4"></label><button type="submit">Добавить блок</button></form>
+    <form method="post" action="/strategy/action" class="inline-form">{{ hidden() }}<input type="hidden" name="action" value="copy">
+      <label>Скопировать KPI из
+        <select name="source">{% for key, title in periods.items() if key != period %}<option value="{{ key }}">{{ title }}</option>{% endfor %}</select></label>
+      <button type="submit" class="secondary">Скопировать в {{ periods[period]|lower }}</button></form>
+  </div>
+</div>
+{% endguard %}
+
+{% if deleted %}
+<h2>Удалённое</h2>
+<div class="card">
+  <details class="list"><summary>Удалено — {{ deleted|length }}</summary>
+    <ul>{% for d in deleted %}<li>{{ d.title or '—' }} <span class="muted small">({{ d.kind }}, удалено {{ d.deleted_at|local }})</span>
+      <form method="post" action="/strategy/action" class="inline-form inline">{{ hidden(d) }}<input type="hidden" name="action" value="restore">
+        <button type="submit" class="link-button">вернуть</button></form></li>{% endfor %}</ul>
+  </details>
+</div>
+{% endif %}
+{% endblock %}

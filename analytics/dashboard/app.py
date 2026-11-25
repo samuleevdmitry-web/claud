@@ -30,6 +30,7 @@ TZ = ZoneInfo("Europe/Moscow")
 NAV = [
     ("overview", "/", "Обзор", "home"),
     ("recs", "/recs", "Рекомендации", "check"),
+    ("strategy", "/strategy", "Стратегия", "flag"),
     ("traffic", "/traffic", "Трафик", "chart"),
     ("leads", "/leads", "Заявки и цели", "target"),
     ("sales", "/sales", "Продажи", "cart"),
@@ -203,8 +204,8 @@ def same_origin(request: Request) -> bool:
     return True
 
 
-@app.post("/seo/action")
-async def seo_action(request: Request) -> Response:
+async def _post(request: Request, path: str, handler) -> Response:
+    """Кнопка, меняющая данные: только со страниц дашборда; после — обратно на страницу с сообщением."""
     if not same_origin(request):
         return PlainTextResponse("Запрос с другого сайта отклонён", status_code=403)
     form = parse_qs((await request.body()).decode("utf-8", "replace"), keep_blank_values=True)
@@ -213,11 +214,31 @@ async def seo_action(request: Request) -> Response:
     with db.connect(settings.database_url, PAGE_TIMEOUT_MS) as conn:
         f = pages.resolve_filters(conn, settings, int(site) if site.isdigit() else None, None, None, date.today())
         if f is None:
-            return RedirectResponse("/seo", status_code=303)
-        code, n, anchor = pages.seo_action(conn, settings, f, form)
-    back = {k: (form.get(k) or [""])[0] for k in ("q", "lane", "src", "sort", "p") if (form.get(k) or [""])[0]}
-    return RedirectResponse(f"/seo{f.query(msg=code, n=n or None, **back)}" + (f"#{anchor}" if anchor else ""),
+            return RedirectResponse(path, status_code=303)
+        code, n, anchor, back = handler(conn, settings, f, form)
+    return RedirectResponse(f"{path}{f.query(msg=code, n=n or None, **back)}" + (f"#{anchor}" if anchor else ""),
                             status_code=303)
+
+
+def _seo_handler(conn, settings, f, form):
+    code, n, anchor = pages.seo_action(conn, settings, f, form)
+    back = {k: (form.get(k) or [""])[0] for k in ("q", "lane", "src", "sort", "p") if (form.get(k) or [""])[0]}
+    return code, n, anchor, back
+
+
+@app.post("/seo/action")
+async def seo_action(request: Request) -> Response:
+    return await _post(request, "/seo", _seo_handler)
+
+
+@app.get("/strategy", response_class=HTMLResponse)
+def strategy_page(request: Request, site: int | None = None, month: str | None = None, aud: str | None = None):
+    return render(request, "strategy", pages.strategy_page, site, month, aud, params=dict(request.query_params))
+
+
+@app.post("/strategy/action")
+async def strategy_action(request: Request) -> Response:
+    return await _post(request, "/strategy", pages.strategy_action)
 
 
 @app.get("/search", response_class=HTMLResponse)

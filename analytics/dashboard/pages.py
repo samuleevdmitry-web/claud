@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 import psycopg
 
 from analytics import insights as ins
-from analytics import seo
+from analytics import seo, strategy
 from analytics.config import Settings
 from analytics.dashboard import queries as q
 from analytics.dashboard.guard import safe
@@ -1146,6 +1146,114 @@ def seo_action(conn: psycopg.Connection, settings: Settings, f: Filters, form: d
         seo_run(conn, settings, f, host_id, "пересчёт вручную")
         return "run", 0, "report"
     return "nothing", 0, ""
+
+
+# ----- Стратегия -----
+
+STRATEGY_YEAR = 2027
+STRATEGY_MESSAGES = {
+    "added": "Добавлено.", "saved": "Сохранено.", "deleted": "Удалено — вернуть можно внизу страницы, в «Удалённое».",
+    "restored": "Возвращено.", "copied": "KPI скопированы: {n} пунктов.", "nothing": "Ничего не изменилось.",
+}
+
+
+def _strategy_year(conn: psycopg.Connection, params: dict) -> tuple[int, list[int]]:
+    years = sorted({STRATEGY_YEAR} | {y for (y,) in conn.execute("SELECT DISTINCT year FROM strategy_items")})
+    y = params.get("y") or ""
+    return (int(y) if y.isdigit() and int(y) in years else STRATEGY_YEAR), years
+
+
+def _lines(text: str | None) -> list[str]:
+    return [x.strip() for x in (text or "").splitlines() if x.strip()]
+
+
+def strategy_page(conn: psycopg.Connection, settings: Settings, f: Filters, params: dict | None = None) -> dict:
+    """Стратегия на год: цели, каналы с числовыми целями по кварталам (факт — из данных), KPI на квартал и год."""
+    params = params or {}
+    year, years = _strategy_year(conn, params)
+    strategy.seed(conn, year)
+    all_items = strategy.items(conn, year)
+    children: dict[int | None, list[dict]] = defaultdict(list)
+    for it in all_items:
+        children[it["parent_id"]].append(it)
+    host = q.host_for_site(conn, f.counter_id)
+    try:
+        region = load_keywords(settings.wordstat_keywords_path).regions.get(f.site.get("site") or "")
+    except (FileNotFoundError, tomllib.TOMLDecodeError):
+        region = None
+    ctx = {"counter_id": f.counter_id, "audience": "humans", "host_id": host,
+           "project": seo.project_of(host) if host else None, "region_id": region.id if region else None,
+           "maps": settings.metrika_maps_counters}
+    channels = []
+    for ch in (i for i in all_items if i["kind"] == "channel"):
+        kids = children[ch["item_id"]]
+        channels.append({
+            **ch, "fields": [x for x in kids if x["kind"] == "field"],
+            "metrics": safe(f"Цели канала «{ch['title']}»", lambda kids=kids: strategy.metric_rows(
+                conn, year, [x for x in kids if x["kind"] == "metric"], ctx, f.today), []),
+            "goal_lines": _lines(ch["body"].get("goal")), "action_lines": _lines(ch["body"].get("actions")),
+            "how_lines": _lines(ch["body"].get("how")),
+        })
+    current = f"q{(f.today.month - 1) // 3 + 1}" if f.today.year == year else "q1"
+    period = params.get("period") if params.get("period") in strategy.PERIODS else current
+    blocks = [{**b, "rows": children[b["item_id"]]} for b in all_items
+              if b["kind"] == "kpi_block" and b["body"].get("period") == period]
+    counts = defaultdict(int)
+    for b in all_items:
+        if b["kind"] == "kpi_block":
+            counts[b["body"].get("period")] += 1
+    deleted = strategy.items(conn, year, deleted=True)
+    message = STRATEGY_MESSAGES.get(params.get("msg") or "", "")
+    return {
+        "year": year, "years": years, "goals": [i for i in all_items if i["kind"] == "goal"], "channels": channels,
+        "period": period, "periods": strategy.PERIODS, "period_counts": counts, "blocks": blocks,
+        "kpi_total": strategy.kpi_summary(blocks), "metrics_catalog": strategy.METRICS, "quarters": strategy.QUARTERS,
+        "deleted": [d for d in deleted if d["parent_id"] is None or d["parent_id"] not in {x["item_id"] for x in deleted}],
+        "message": message.format(n=params.get("n") or "") if message else "",
+    }
+
+
+def strategy_action(conn: psycopg.Connection, settings: Settings, f: Filters,
+                    form: dict[str, list[str]]) -> tuple[str, int, str, dict]:
+    """Кнопки страницы «Стратегия». Возвращает код сообщения, число, якорь и параметры адреса."""
+    def first(name: str) -> str:
+        return (form.get(name) or [""])[0]
+
+    year, _ = _strategy_year(conn, {"y": first("y")})
+    period = first("period") if first("period") in strategy.PERIODS else ""
+    back = {"y": year, "period": period or None}
+    action = first("action")
+    item = int(first("item")) if first("item").isdigit() else None
+    values = {k: v[0] for k, v in form.items() if k not in ("action", "item", "site", "y", "kind", "parent")}
+    if action == "add":
+        kind = first("kind")
+        if kind not in strategy.KINDS or not (first("title").strip() or kind in ("field", "metric", "kpi_item")):
+            return "nothing", 0, "", back
+        parent = int(first("parent")) if first("parent").isdigit() else None
+        body = {k: v.strip() for k, v in values.items() if k in strategy.FIELDS[kind]}
+        if kind == "kpi_block":
+            body["period"] = period or "q1"
+        if kind == "metric" and body.get("metric") in strategy.METRICS:
+            spec = strategy.METRICS[body["metric"]]
+            body.setdefault("unit", spec.unit)
+            body["unit"] = body["unit"] or spec.unit
+            body.setdefault("direction", spec.direction)
+        title = first("title").strip() or (strategy.METRICS[body["metric"]].title if kind == "metric"
+                                           and body.get("metric") in strategy.METRICS else "Без названия")
+        try:
+            new_id = strategy.add(conn, year, kind, title, parent, body)
+        except ValueError:
+            return "nothing", 0, "", back
+        return "added", 1, f"item-{parent or new_id}", back
+    if action == "save" and item:
+        return ("saved" if strategy.save(conn, item, values) else "nothing"), 1, f"item-{item}", back
+    if action in ("delete", "restore") and item:
+        strategy.delete(conn, item, restore=action == "restore")
+        return ("restored" if action == "restore" else "deleted"), 1, "", back
+    if action == "copy" and period and first("source") in strategy.PERIODS and first("source") != period:
+        n = strategy.copy_period(conn, year, first("source"), period)
+        return "copied", n, "kpi", back
+    return "nothing", 0, "", back
 
 
 # ----- E-mail -----
