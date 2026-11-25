@@ -408,6 +408,19 @@ def previous_month(today: date) -> date:
     return (today.replace(day=1) - timedelta(days=1)).replace(day=1)
 
 
+COUNTER_REFRESH = timedelta(hours=6)
+
+
+def refresh_counters(settings: Settings) -> None:
+    """Настройки счётчиков (название, сайт, фильтр роботов) — чаще, чем раз в неделю: фильтр роботов могут
+    переключить в любой день, а от него зависит, как дашборд показывает «только людей»."""
+    client = MetrikaClient(settings.yandex_token)
+    with db.connect(settings.database_url) as conn:
+        for kind, ids in (("site", settings.metrika_counters), ("maps", settings.metrika_maps_counters)):
+            for counter_id in ids:
+                db.upsert_counter(conn, client.counter(counter_id), kind)
+
+
 def cmd_schedule(settings: Settings, check_every: int = 15 * 60) -> None:
     """Бесконечный цикл для Docker: раз в 15 минут проверяет, не пора ли загружать данные.
 
@@ -416,8 +429,15 @@ def cmd_schedule(settings: Settings, check_every: int = 15 * 60) -> None:
     """
     print(f"Сбор по расписанию (по понедельникам, Вордстат — {MONTHLY_ON['wordstat']}-го, отчёт — {REPORT_DAY}-го): "
           f"проверка каждые {check_every // 60} мин")
+    counters_at = None
     while True:
         try:
+            if settings.yandex_token and (counters_at is None or datetime.now(TZ) - counters_at >= COUNTER_REFRESH):
+                try:
+                    refresh_counters(settings)
+                except Exception as exc:  # noqa: BLE001 — не мешает остальному сбору
+                    print(f"{datetime.now(TZ):%d.%m %H:%M} ошибка (настройки счётчиков): {exc}", file=sys.stderr)
+                counters_at = datetime.now(TZ)
             with db.connect(settings.database_url) as conn:
                 db.apply_schema(conn)
                 rows = conn.execute("""

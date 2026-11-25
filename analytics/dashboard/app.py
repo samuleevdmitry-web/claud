@@ -101,6 +101,11 @@ def render(request: Request, page: str, build: Callable[..., dict], site: int | 
         with db.connect(settings.database_url, PAGE_TIMEOUT_MS) as conn:
             # «Только люди / весь трафик» выбирается только в «Трафике»; остальные разделы — по умолчанию
             f = pages.resolve_filters(conn, settings, site, month, aud if page in AUDIENCE_PAGES else None, date.today())
+            if f and page in AUDIENCE_PAGES and pages.robots_filtered(conn, f):
+                # роботов удаляет сама Метрика: выбирать нечего, все цифры — без роботов
+                context["audience_switch"] = False
+                if f.audience != "humans":
+                    f = pages.resolve_filters(conn, settings, site, month, "humans", date.today()) or f
             context["f"] = f
             if f is None and page != "status":
                 context.update(pages.status_page(conn, settings, None), empty=True)

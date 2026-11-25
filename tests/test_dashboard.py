@@ -166,8 +166,10 @@ def test_every_section_renders(client):
     # счётчик сам вычищает роботов по поведению — объясняем, почему кнопки совпадают
     with db.connect(TEST_DATABASE_URL) as conn:
         conn.execute("UPDATE metrika_counters SET filter_robots = 2 WHERE counter_id = 42")
-    filtered = client.get("/traffic", params={"month": "2026-09"}).text
+    filtered = client.get("/traffic", params={"month": "2026-09", "aud": "all"}).text
     assert "включено «Фильтровать роботов по поведению»" in filtered
+    # фильтр в счётчике включён — выбирать нечего: переключателя нет, цифры без роботов
+    assert 'aria-label="Аудитория"' not in filtered and "960" in filtered
 
 
 @needs_db

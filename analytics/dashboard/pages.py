@@ -318,11 +318,14 @@ def overview(conn: psycopg.Connection, settings: Settings, f: Filters) -> dict:
             "charts": {"site_trend": charts["site_trend"], "leads_trend": charts["leads_trend"]}, "skipped": skipped}
 
 
-ROBOT_FILTER_2 = ("В счётчике включено «Фильтровать роботов по поведению»: Метрика удаляет таких роботов из исходных "
-                  "данных, поэтому «Весь трафик» и «Только люди» показывают одно и то же, а сколько было роботов — не "
-                  "узнать. Метрика сама советует включать это только для Logs API, дашборд им не пользуется. Чтобы снова "
-                  "видеть роботов отдельно, выключите переключатель в настройках счётчика Метрики (раздел «Роботы»); "
-                  "изменятся только новые данные.")
+ROBOT_FILTER_2 = ("В счётчике включено «Фильтровать роботов по поведению»: Метрика сама удаляет роботов из данных, поэтому "
+                  "все цифры — без роботов, переключатель «Только люди / Весь трафик» не нужен. За месяцы до включения "
+                  "роботы отделены по отметке Метрики — ряд сопоставим.")
+
+
+def robots_filtered(conn: psycopg.Connection, f: Filters) -> bool:
+    """В счётчике включено «Фильтровать роботов по поведению»: «весь трафик» = «только люди»."""
+    return q.robot_filter(conn, f.counter_id) == 2
 
 
 def robots_break(conn: psycopg.Connection, f: Filters) -> dict | None:
@@ -340,10 +343,11 @@ def robots_note(conn: psycopg.Connection, f: Filters) -> str:
     setting = q.robot_filter(conn, f.counter_id)
     month = month_name(f.month).lower()
     broken = robots_break(conn, f)
-    if broken:
-        return ins.robot_break_text(broken) + (" " + ROBOT_FILTER_2 if setting == 2 and broken["ongoing"] else "")
     if setting == 2:
-        return ROBOT_FILTER_2
+        # месяцы, когда фильтр уже работал, а весь трафик не упал, — всё равно предупредить
+        return ROBOT_FILTER_2 + (" " + ins.robot_break_text(broken) if broken else "")
+    if broken:
+        return ins.robot_break_text(broken)
     if row is None:
         return f"Данных «только люди» за {month} нет — показан весь трафик."
     robots = (row["all_visits"] or 0) - (row["human_visits"] or 0)
