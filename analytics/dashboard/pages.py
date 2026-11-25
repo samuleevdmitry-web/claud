@@ -17,8 +17,8 @@ from zoneinfo import ZoneInfo
 
 import psycopg
 
+from analytics import competitors, seo, strategy
 from analytics import insights as ins
-from analytics import seo, strategy
 from analytics.config import Settings
 from analytics.dashboard import queries as q
 from analytics.dashboard.guard import safe
@@ -45,7 +45,7 @@ STREAM_NAMES = {"search": "статистика запросов", "query_analyt
 SOURCE_NAMES = {"metrika": "Метрика: сайты", "maps": "Метрика: Карты", "webmaster": "Вебмастер",
                 "wordstat": "Вордстат", "rabbit": "RabbitSeo", "report": "Отчёт за месяц",
                 "metrika_backfill": "Метрика: догрузка новых отчётов", "semantics": "Семантика",
-                "unisender": "UniSender"}
+                "unisender": "UniSender", "competitors": "Конкуренты"}
 
 # Вкладки раздела «Трафик»: отчёты Метрики по группам, как в её интерфейсе.
 TRAFFIC_TABS = {
@@ -1254,6 +1254,66 @@ def strategy_action(conn: psycopg.Connection, settings: Settings, f: Filters,
         n = strategy.copy_period(conn, year, first("source"), period)
         return "copied", n, "kpi", back
     return "nothing", 0, "", back
+
+
+# ----- Конкуренты -----
+
+COMPETITOR_MESSAGES = {
+    "added": "Конкурент добавлен. Первую проверку сборщик сделает в течение 15 минут.",
+    "saved": "Сохранено.", "removed": "Конкурент снят с отслеживания — история осталась, вернуть можно внизу.",
+    "restored": "Конкурент снова отслеживается.", "page_added": "Страница добавлена — её снимут при следующей проверке.",
+    "page_removed": "Страница больше не отслеживается.",
+    "requested": "Проверка запрошена: сборщик выполнит её в течение 15 минут, обновите страницу позже.",
+    "nothing": "Ничего не изменилось.",
+}
+MENTION_SOURCES = {"yandex": "Яндекс", "google_news": "Google Новости", "bing": "Bing"}
+
+
+def competitors_page(conn: psycopg.Connection, settings: Settings, f: Filters, params: dict | None = None) -> dict:
+    """Конкуренты: лента изменений их сайтов, новые страницы, упоминания, спрос на бренд. По последним данным."""
+    params = params or {}
+    rows = competitors.overview(conn, f.today)
+    for c in rows:
+        if c["removed_at"] is None:
+            cid = c["competitor_id"]
+            c["pages_list"] = safe(f"Страницы «{c['name']}»", lambda cid=cid: competitors.pages(conn, cid), [])
+            c["changes_list"] = safe(f"Изменения «{c['name']}»", lambda cid=cid: competitors.changes(conn, cid, 40), [])
+            c["mentions_list"] = safe(f"Упоминания «{c['name']}»", lambda cid=cid: competitors.mentions(conn, cid), [])
+            c["new_urls"] = safe(f"Новые страницы «{c['name']}»", lambda cid=cid: competitors.new_urls(conn, cid, f.today), [])
+    message = COMPETITOR_MESSAGES.get(params.get("msg") or "", "")
+    return {"competitors": [c for c in rows if c["removed_at"] is None],
+            "removed": [c for c in rows if c["removed_at"] is not None],
+            "feed": safe("Лента изменений", lambda: competitors.changes(conn, None, 60), []),
+            "sources": MENTION_SOURCES, "wordstat": bool(settings.wordstat_folder_id), "message": message}
+
+
+def competitors_action(conn: psycopg.Connection, settings: Settings, f: Filters,
+                       form: dict[str, list[str]]) -> tuple[str, int, str, dict]:
+    def first(name: str) -> str:
+        return (form.get(name) or [""])[0].strip()
+
+    action = first("action")
+    cid = int(first("competitor")) if first("competitor").isdigit() else None
+    if action == "add" and first("name"):
+        new = competitors.add(conn, first("name"), first("domain"), first("aliases"), first("note"))
+        return "added", 1, f"c-{new}", {}
+    if action == "save" and cid and first("name"):
+        competitors.update(conn, cid, first("name"), first("domain"), first("aliases"), first("note"))
+        return "saved", 1, f"c-{cid}", {}
+    if action in ("remove", "restore") and cid:
+        competitors.remove(conn, cid, restore=action == "restore")
+        return ("restored" if action == "restore" else "removed"), 1, "", {}
+    if action == "page_add" and cid and first("url"):
+        competitors.add_page(conn, cid, first("url"))
+        competitors.request_check(conn, cid)
+        return "page_added", 1, f"c-{cid}", {}
+    if action == "page_remove" and first("page").isdigit():
+        competitors.remove_page(conn, int(first("page")))
+        return "page_removed", 1, f"c-{cid}" if cid else "", {}
+    if action == "check":
+        competitors.request_check(conn, cid)
+        return "requested", 1, f"c-{cid}" if cid else "", {}
+    return "nothing", 0, "", {}
 
 
 # ----- E-mail -----

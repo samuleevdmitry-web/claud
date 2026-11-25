@@ -1,0 +1,144 @@
+{% extends "base.html" %}
+{% block title %}Конкуренты{% endblock %}
+
+{% macro hidden(c=None) %}
+  <input type="hidden" name="site" value="{{ f.counter_id }}">{% if c %}<input type="hidden" name="competitor" value="{{ c.competitor_id }}">{% endif %}
+{% endmacro %}
+
+{% macro change_details(x) %}
+  {% set d = x.details or {} %}
+  {% if d.added or d.removed or d.appeared or d.gone %}
+  <details class="inline-edit"><summary>подробнее</summary>
+    {% if d.added %}<div class="small"><strong>{{ 'Новые страницы' if x.kind == 'sitemap' else 'Появилось' }}:</strong>
+      <ul>{% for a in d.added %}<li>{% if x.kind == 'sitemap' %}<a href="{{ a }}" target="_blank" rel="noopener nofollow">{{ a }}</a>{% else %}{{ a }}{% endif %}</li>{% endfor %}</ul></div>{% endif %}
+    {% if d.removed %}<div class="small"><strong>{{ 'Пропали из sitemap' if x.kind == 'sitemap' else 'Пропало' }}:</strong>
+      <ul>{% for a in d.removed %}<li>{{ a }}</li>{% endfor %}</ul></div>{% endif %}
+    {% if d.appeared %}<div class="small"><strong>Новые цены:</strong> {% for v in d.appeared %}{{ v|int }} ₽{% if not loop.last %}, {% endif %}{% endfor %}</div>{% endif %}
+    {% if d.gone %}<div class="small"><strong>Пропавшие цены:</strong> {% for v in d.gone %}{{ v|int }} ₽{% if not loop.last %}, {% endif %}{% endfor %}</div>{% endif %}
+  </details>
+  {% endif %}
+{% endmacro %}
+
+{% block content %}
+{% if message %}<div class="alert alert-ok" role="status"><span class="alert-icon" aria-hidden="true">✓</span><span>{{ message }}</span></div>{% endif %}
+
+<section class="card">
+  <div class="chart-title">Как это работает</div>
+  <p class="note">Сборщик раз в день проверяет каждого конкурента: снимает отслеживаемые страницы (главная — сразу,
+    остальные добавляются ниже) и сравнивает с прошлым снимком — ответ сервера, title, description, H1, текст и цены;
+    читает sitemap.xml — какие страницы появились и пропали; ищет упоминания по названиям в
+    {% if wordstat %}поиске Яндекса, {% endif %}Google Новостях и Bing; раз в месяц берёт спрос на бренд в Вордстате{% if not wordstat %} (нужны
+    WORDSTAT_API_KEY и WORDSTAT_FOLDER_ID){% endif %}. robots.txt соблюдается. «Проверить сейчас» — сборщик сделает это в течение 15 минут.</p>
+  <form method="post" action="/competitors/action" class="edit-form">
+    {{ hidden() }}<input type="hidden" name="action" value="add">
+    <label>Название <input type="text" name="name" required placeholder="например, Текстиль Плюс"></label>
+    <label>Сайт <input type="text" name="domain" placeholder="example.ru"></label>
+    <label class="wide">Другие названия — для поиска упоминаний и Вордстата, через запятую <input type="text" name="aliases" placeholder="Textile Plus, ТекстильПлюс"></label>
+    <label class="wide">Заметка <input type="text" name="note" placeholder="чем сильны, на каких направлениях пересекаемся"></label>
+    <button type="submit">Добавить конкурента</button>
+  </form>
+</section>
+
+{% guard "Конкуренты" %}
+{% if competitors %}
+<div class="card table-card">
+  <div class="report-head"><div class="chart-title">Сводка за 30 дней</div>
+    <form method="post" action="/competitors/action">{{ hidden() }}<input type="hidden" name="action" value="check">
+      <button type="submit" class="secondary">Проверить всех сейчас</button></form></div>
+  <table>
+    <thead><tr><th>Конкурент</th><th>Проверен</th><th class="num">Изменений</th><th class="num">Страниц в sitemap</th>
+      <th class="num">Новых страниц</th><th class="num">Упоминаний</th><th class="num">Спрос на бренд</th></tr></thead>
+    <tbody>{% for c in competitors %}
+      <tr><td><a href="#c-{{ c.competitor_id }}">{{ c.name }}</a>{% if c.site %} <span class="muted small">{{ c.site }}</span>{% endif %}
+          {% if c.last_error %}<div class="small bad" title="{{ c.last_error }}">есть ошибки проверки</div>{% endif %}</td>
+        <td>{% if c.checked_at %}{{ c.checked_at|local }}{% else %}<span class="muted">ещё нет</span>{% endif %}{% if c.check_requested_at %}<div class="small muted">проверка запрошена</div>{% endif %}</td>
+        <td class="num">{{ c.changes|int }}</td><td class="num">{{ c.urls|int if c.urls else '—' }}</td>
+        <td class="num">{{ c.urls_new|int }}</td><td class="num">{{ c.mentions|int }}</td>
+        <td class="num">{% if c.demand %}{{ c.demand.value|int }} <span class="muted small">{{ c.demand.month|month_short }}</span>
+          {% if c.demand.year_ago %}<div class="small muted">год назад {{ c.demand.year_ago|int }}</div>{% endif %}{% else %}—{% endif %}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+</div>
+
+<h2>Лента изменений <span class="h2-note">все конкуренты, свежие сверху</span></h2>
+<div class="card">
+  {% if feed %}
+  <ul class="feed">{% for x in feed %}
+    <li><span class="muted small">{{ x.detected_at|local }}</span> <strong>{{ x.name }}</strong> — {{ x.summary }}{{ change_details(x) }}</li>
+  {% endfor %}</ul>
+  {% else %}<p class="muted">Изменений пока нет: первая проверка запоминает сайт, изменения видны со второй.</p>{% endif %}
+</div>
+
+{% for c in competitors %}
+<section class="card competitor" id="c-{{ c.competitor_id }}">
+  <div class="report-head">
+    <div><h3>{{ c.name }}</h3>
+      <div class="muted small">{% if c.site %}<a href="{{ c.site if '//' in c.site else 'https://' ~ c.site }}" target="_blank" rel="noopener nofollow">{{ c.site }}</a> · {% endif %}отслеживаем с {{ c.added_at|local }}{% if c.aliases %} · ищем также: {{ c.aliases }}{% endif %}</div>
+      {% if c.note %}<p class="small">{{ c.note }}</p>{% endif %}
+      {% if c.last_error %}<p class="small bad">Последняя проверка: {{ c.last_error }}</p>{% endif %}</div>
+    <form method="post" action="/competitors/action">{{ hidden(c) }}<input type="hidden" name="action" value="check">
+      <button type="submit" class="secondary">Проверить сейчас</button></form>
+  </div>
+
+  <div class="grid-2">
+    <div>
+      <div class="label-small">Изменения на сайте</div>
+      {% if c.changes_list %}<ul class="feed">{% for x in c.changes_list[:15] %}
+        <li><span class="muted small">{{ x.detected_at|local }}</span> {{ x.summary }}{{ change_details(x) }}</li>{% endfor %}</ul>
+      {% else %}<p class="muted small">Пока нет.</p>{% endif %}
+      <div class="label-small">Новые страницы за 30 дней</div>
+      {% if c.new_urls %}<ul class="feed">{% for u in c.new_urls[:15] %}
+        <li><span class="muted small">{{ u.first_seen.strftime('%d.%m') }}</span> <a href="{{ u.url }}" target="_blank" rel="noopener nofollow">{{ u.url }}</a></li>{% endfor %}</ul>
+      {% else %}<p class="muted small">Нет.</p>{% endif %}
+    </div>
+    <div>
+      <div class="label-small">Упоминания в сети</div>
+      {% if c.mentions_list %}<ul class="feed">{% for m in c.mentions_list[:20] %}
+        <li><span class="muted small">{{ m.found_at|local }} · {{ sources.get(m.source, m.source) }}{% if m.published_at %} · опубликовано {{ m.published_at.strftime('%d.%m.%Y') }}{% endif %}</span><br>
+          <a href="{{ m.url }}" target="_blank" rel="noopener nofollow">{{ m.title or m.url }}</a>{% if m.snippet %}<div class="small muted">{{ m.snippet[:220] }}</div>{% endif %}</li>{% endfor %}</ul>
+      {% else %}<p class="muted small">Пока не найдено.</p>{% endif %}
+    </div>
+  </div>
+
+  <details class="inline-edit"><summary>Отслеживаемые страницы — {{ c.pages_list|length }}</summary>
+    <table>
+      <thead><tr><th>Адрес</th><th>Снят</th><th class="num">Ответ</th><th>Title</th><th class="num">Слов</th><th class="num">Цен</th><th></th></tr></thead>
+      <tbody>{% for p in c.pages_list %}
+        <tr><td class="label" title="{{ p.url }}">{{ p.url }}</td><td>{{ p.fetched_at|local if p.fetched_at else '—' }}</td>
+          <td class="num">{{ p.status or '' }}</td><td class="small">{{ p.error or p.title or '' }}</td>
+          <td class="num">{{ p.words or '' }}</td><td class="num">{{ p.prices or '' }}</td>
+          <td><form method="post" action="/competitors/action">{{ hidden(c) }}<input type="hidden" name="action" value="page_remove">
+            <input type="hidden" name="page" value="{{ p.page_id }}"><button type="submit" class="link-button danger">убрать</button></form></td></tr>
+      {% endfor %}</tbody>
+    </table>
+    <form method="post" action="/competitors/action" class="inline-form">{{ hidden(c) }}<input type="hidden" name="action" value="page_add">
+      <label class="wide">Ещё страница (каталог, прайс, акции, доставка) <input type="text" name="url" required placeholder="https://example.ru/catalog/oxford/"></label>
+      <button type="submit" class="secondary">Отслеживать</button></form>
+  </details>
+  <details class="inline-edit"><summary>Изменить</summary>
+    <form method="post" action="/competitors/action" class="edit-form">{{ hidden(c) }}<input type="hidden" name="action" value="save">
+      <label>Название <input type="text" name="name" value="{{ c.name }}" required></label>
+      <label>Сайт <input type="text" name="domain" value="{{ c.site }}"></label>
+      <label class="wide">Другие названия <input type="text" name="aliases" value="{{ c.aliases }}"></label>
+      <label class="wide">Заметка <input type="text" name="note" value="{{ c.note }}"></label>
+      <button type="submit">Сохранить</button></form>
+    <form method="post" action="/competitors/action">{{ hidden(c) }}<input type="hidden" name="action" value="remove">
+      <button type="submit" class="link-button danger">Снять с отслеживания</button></form>
+  </details>
+</section>
+{% endfor %}
+{% else %}
+<div class="card muted">Конкурентов пока нет — добавьте первого формой выше. Подсказка: ТОП-5 конкурентов из анализа рынка, а для сравнения можно добавить и свой бренд.</div>
+{% endif %}
+{% endguard %}
+
+{% if removed %}
+<div class="card">
+  <details class="list"><summary>Сняты с отслеживания — {{ removed|length }}</summary>
+    <ul>{% for c in removed %}<li>{{ c.name }} <span class="muted small">с {{ c.removed_at|local }}</span>
+      <form method="post" action="/competitors/action" class="inline-form inline">{{ hidden(c) }}<input type="hidden" name="action" value="restore">
+        <button type="submit" class="link-button">вернуть</button></form></li>{% endfor %}</ul>
+  </details>
+</div>
+{% endif %}
+{% endblock %}

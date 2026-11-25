@@ -142,7 +142,7 @@ def test_every_section_renders(client):
         sync_metrika(conn, FakeMetrikaClient(goals, data, humans_share=0.8), 42, frozenset({1}), "lastsign",
                      since=aug, until=date(2026, 9, 30), today=date(2026, 10, 2), log=lambda _: None)
     for path in ("/", "/traffic", "/traffic?tab=geo", "/traffic?tab=time", "/traffic?tab=sources", "/leads",
-                 "/search", "/pf", "/recs", "/report", "/sales", "/email", "/keywords", "/seo", "/strategy",
+                 "/search", "/pf", "/recs", "/report", "/sales", "/email", "/keywords", "/seo", "/strategy", "/competitors",
                  "/keywords/detail?k=ткань", "/demand", "/maps", "/status", "/traffic?tab=content",
                  "/traffic?tab=audience", "/traffic?tab=tech"):
         page = client.get(path, params={"month": "2026-09"})
@@ -273,6 +273,32 @@ def test_strategy_page_edits(client):
     assert "Добавлено." in text and "Маркетплейсы" in text and "Выручка digital +30%" in client.get("/strategy").text
     assert client.post("/strategy/action", data={"site": "42", "action": "delete", "item": str(goal)},
                        headers={"Origin": "https://evil.example"}).status_code == 403
+
+
+@needs_db
+def test_competitors_page(client):
+    sep = date(2026, 9, 1)
+    data = {("month", "total"): [(sep, [], [1000, 800, 2500, 20.0, 2.5, 150.0], {})]}
+    with db.connect(TEST_DATABASE_URL) as conn:
+        sync_metrika(conn, FakeMetrikaClient([], data), 42, frozenset(), "lastsign",
+                     since=sep, until=date(2026, 9, 30), today=date(2026, 10, 2), log=lambda _: None)
+    assert "Конкурентов пока нет" in client.get("/competitors").text
+    added = client.post("/competitors/action", data={"site": "42", "action": "add", "name": "Текстиль Плюс",
+                                                     "domain": "ex.ru", "aliases": "Textile Plus"}, follow_redirects=False)
+    assert added.status_code == 303
+    text = client.get(added.headers["location"].split("#")[0]).text
+    assert "Конкурент добавлен" in text and "Текстиль Плюс" in text and "проверка запрошена" in text
+    with db.connect(TEST_DATABASE_URL) as conn:
+        cid, domain = conn.execute("SELECT competitor_id, site FROM competitors").fetchone()
+        assert domain == "ex.ru"  # поле сайта конкурента не путается со скрытым полем сайта дашборда
+        assert conn.execute("SELECT url FROM competitor_pages").fetchone()[0] == "https://ex.ru/"
+        conn.execute("INSERT INTO competitor_changes (competitor_id, kind, summary, details) VALUES "
+                     "(%s, 'sitemap', 'sitemap: +1 новых страниц, −0 пропало', '{\"added\": [\"https://ex.ru/new\"]}')", (cid,))
+    text = client.get("/competitors").text
+    assert "Лента изменений" in text and "https://ex.ru/new" in text and "не построен" not in text
+    assert client.post("/competitors/action", data={"site": "42", "action": "remove", "competitor": str(cid)},
+                       follow_redirects=False).status_code == 303
+    assert "Сняты с отслеживания — 1" in client.get("/competitors").text
 
 
 @needs_db

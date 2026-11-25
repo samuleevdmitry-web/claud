@@ -343,3 +343,10 @@ details.inline-edit[open] { background: var(--page); border-radius: 8px; padding
 .edit-form button[type=submit] { background: var(--series-1); color: #fff; border: 0; cursor: pointer; }
 .link-button.danger { color: var(--bad); }
 form.inline { display: inline-flex; }
+
+/* ----- Конкуренты ----- */
+ul.feed { list-style: none; margin: 6px 0 12px; padding: 0; }
+ul.feed li { padding: 6px 0; border-top: 1px solid var(--grid); font-size: 14px; overflow-wrap: anywhere; }
+ul.feed li:first-child { border-top: 0; }
+.competitor h3 { margin: 0 0 4px; font-size: 17px; }
+.competitor .grid-2 { margin-top: 10px; }

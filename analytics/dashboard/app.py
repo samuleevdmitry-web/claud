@@ -39,6 +39,7 @@ NAV = [
     ("search", "/search", "Поиск Яндекса", "search"),
     ("keywords", "/keywords", "Ключи", "key"),
     ("pf", "/pf", "ПФ и риски", "shield"),
+    ("competitors", "/competitors", "Конкуренты", "users"),
     ("report", "/report", "Отчёт за месяц", "doc"),
     ("demand", "/demand", "Спрос", "trend"),
     ("maps", "/maps", "Карты", "pin"),
@@ -239,6 +240,16 @@ def strategy_page(request: Request, site: int | None = None, month: str | None =
 @app.post("/strategy/action")
 async def strategy_action(request: Request) -> Response:
     return await _post(request, "/strategy", pages.strategy_action)
+
+
+@app.get("/competitors", response_class=HTMLResponse)
+def competitors_page(request: Request, site: int | None = None, month: str | None = None, aud: str | None = None):
+    return render(request, "competitors", pages.competitors_page, site, month, aud, params=dict(request.query_params))
+
+
+@app.post("/competitors/action")
+async def competitors_action(request: Request) -> Response:
+    return await _post(request, "/competitors", pages.competitors_action)
 
 
 @app.get("/search", response_class=HTMLResponse)

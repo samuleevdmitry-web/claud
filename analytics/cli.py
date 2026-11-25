@@ -12,7 +12,7 @@ from pathlib import Path
 
 import psycopg
 
-from analytics import db, seo
+from analytics import competitors, db, seo
 from analytics.config import Settings, load_settings
 from analytics.schedule import HISTORY_START, RETRY_AFTER, TZ, due_sources, month_close_sources
 from analytics.sources.metrika import SLICES, MetrikaClient, MetrikaError, dimensions_for
@@ -22,6 +22,7 @@ from analytics.sources.semantics import SemanticsError
 from analytics.sources import unisender
 from analytics.sources.unisender import UnisenderClient, UnisenderError
 from analytics.sources.semantics import download as semantics_download
+from analytics.sources import web
 from analytics.sources.webmaster import WebmasterClient, WebmasterError, parse_search_history
 from analytics.sources.wordstat import WordstatClient, WordstatError
 from analytics.trace import trace_client, trace_email
@@ -29,7 +30,7 @@ from analytics.sync import import_crm_folder, sync_metrika, sync_rabbit, sync_un
 
 # Сколько последних дней перезагружать при плановом сборе: неделя и запас. Вебмастер отдаёт данные с задержкой
 # в несколько дней и уточняет их, поэтому у него окно больше.
-DEFAULT_DAYS = {"metrika": 14, "maps": 14, "webmaster": 30, "wordstat": 7, "rabbit": 14, "semantics": 7, "unisender": 14}
+DEFAULT_DAYS = {"metrika": 14, "maps": 14, "webmaster": 30, "wordstat": 7, "rabbit": 14, "semantics": 7, "unisender": 14, "competitors": 1}
 SOURCE_ERRORS = (MetrikaError, WebmasterError, WordstatError, RabbitError, SemanticsError, UnisenderError)
 WORDSTAT_SINCE = date(2023, 1, 1)  # три полных года — чтобы видеть сезонность
 # Метрика, Карты, Вебмастер и RabbitSeo — раз в неделю, в понедельник: прошедшая неделя закрыта целиком.
@@ -301,12 +302,37 @@ def _sync_semantics(conn: psycopg.Connection, settings: Settings, since: date, u
     return rows
 
 
+def _competitor_sources(settings: Settings, s) -> dict:
+    """Где искать упоминания: поиск Яндекса (ключ и каталог Вордстата), Google Новости, Bing."""
+    sources = {}
+    if settings.wordstat_folder_id:
+        sources["yandex"] = lambda query: web.yandex(s, settings.wordstat_api_key, settings.wordstat_folder_id, query)
+    sources["google_news"] = lambda query: web.google_news(s, query)
+    sources["bing"] = lambda query: web.bing(s, query)
+    return sources
+
+
+def check_competitors(conn: psycopg.Connection, settings: Settings, today: date, only_requested: bool = False) -> int:
+    s = web.session()
+    wordstat = WordstatClient(settings.wordstat_api_key, settings.wordstat_folder_id) if settings.wordstat_folder_id else None
+    try:
+        regions = _keywords(settings).region_ids
+    except Exception:  # noqa: BLE001 — без wordstat.toml спрос конкурентов — по России
+        regions = [225]
+    return competitors.check(conn, s, _competitor_sources(settings, s), wordstat, regions, today, only_requested)
+
+
+def _sync_competitors(conn: psycopg.Connection, settings: Settings, since: date, until: date) -> int:
+    return check_competitors(conn, settings, until)
+
+
 def _sync_unisender(conn: psycopg.Connection, settings: Settings, since: date, until: date) -> int:
     return sync_unisender(conn, UnisenderClient(settings.unisender_api_key), since, until, keep_emails=settings.email_lists)
 
 
 SYNCS = {"metrika": _sync_metrika, "maps": _sync_maps, "webmaster": _sync_webmaster, "wordstat": _sync_wordstat,
-         "rabbit": _sync_rabbit, "semantics": _sync_semantics, "unisender": _sync_unisender}
+         "rabbit": _sync_rabbit, "semantics": _sync_semantics, "unisender": _sync_unisender,
+         "competitors": _sync_competitors}
 
 # Что должно быть настроено, чтобы `sync` загружал источник; явный `sync-<источник>` объяснит, чего не хватает.
 CONFIGURED = {
@@ -317,6 +343,7 @@ CONFIGURED = {
     "rabbit": lambda s: bool(s.rabbit_guest_url),
     "semantics": lambda s: bool(s.semantics_url),
     "unisender": lambda s: bool(s.unisender_api_key),
+    "competitors": lambda s: True,  # список конкурентов — на странице «Конкуренты»; пустой — проверка ничего не делает
 }
 
 
@@ -479,6 +506,12 @@ def cmd_schedule(settings: Settings, check_every: int = 15 * 60) -> None:
                     print(f"{datetime.now(TZ):%d.%m %H:%M} ошибка (догрузка отчётов): {exc}", file=sys.stderr)
             elif backfill_failed and not backfill and "metrika" in sources and "metrika" not in incomplete:
                 close_backfill(settings, now.date())
+            try:  # «Проверить сейчас» на странице «Конкуренты»
+                with db.connect(settings.database_url) as conn:
+                    if competitors.active(conn, only_requested=True):
+                        check_competitors(conn, settings, now.date(), only_requested=True)
+            except Exception as exc:
+                print(f"{datetime.now(TZ):%d.%m %H:%M} ошибка (конкуренты): {exc}", file=sys.stderr)
             try:  # ассистент SEO — после свежих данных Вебмастера
                 seo_reports(settings)
             except Exception as exc:
@@ -526,6 +559,7 @@ def main(argv: list[str] | None = None) -> int:
         ("sync-rabbit", "загрузить позиции из RabbitSeo по гостевой ссылке"),
         ("sync-semantics", "скачать таблицу семантики по ссылке SEMANTICS_URL и загрузить её"),
         ("sync-unisender", "загрузить рассылки UniSender, их статистику и базу (отпечатки почты и телефона)"),
+        ("sync-competitors", "проверить конкурентов: страницы, sitemap, упоминания, спрос на бренд"),
     ):
         p = sub.add_parser(name, help=help_)
         p.add_argument("--since", type=date.fromisoformat,
