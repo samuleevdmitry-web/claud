@@ -217,7 +217,9 @@ def find_mentions(conn: psycopg.Connection, c: dict, sources: dict[str, Search],
     return []
 
 
-def save_sources(conn: psycopg.Connection, status: dict[str, dict]) -> None:
+def save_sources(conn: psycopg.Connection, status: dict[str, dict], used: list[str]) -> None:
+    """Состояние источников последней проверки; выключенные источники со страницы убираются."""
+    conn.execute("DELETE FROM mention_sources WHERE source <> ALL (%s)", (used,))
     for source, st in status.items():
         conn.execute("""
             INSERT INTO mention_sources (source, checked_at, ok_at, found, error)
@@ -268,8 +270,8 @@ def check(conn: psycopg.Connection, s, sources: dict[str, Search], wordstat, reg
         conn.execute("UPDATE competitors SET checked_at = now(), check_requested_at = NULL, last_error = %s "
                      "WHERE competitor_id = %s", ("; ".join(errors)[:2000] or None, c["competitor_id"]))
         done += 1
-    if status:
-        save_sources(conn, status)
+    if done:
+        save_sources(conn, status, list(sources))
     return done
 
 

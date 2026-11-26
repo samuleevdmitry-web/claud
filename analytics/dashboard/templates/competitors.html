@@ -26,9 +26,9 @@
   <div class="chart-title">Как это работает</div>
   <p class="note">Сборщик раз в день проверяет каждого конкурента: снимает отслеживаемые страницы (главная — сразу,
     остальные добавляются ниже) и сравнивает с прошлым снимком — ответ сервера, title, description, H1, текст и цены;
-    читает sitemap.xml — какие страницы появились и пропали; ищет упоминания по названиям{% if wordstat %} в поиске Яндекса{% endif %}
-    и в Bing (Google Новости в России заблокированы — включаются строкой MENTION_SOURCES в .env); раз в месяц берёт спрос на бренд
-    в Вордстате{% if not wordstat %} (нужны WORDSTAT_API_KEY и WORDSTAT_FOLDER_ID){% endif %}. robots.txt соблюдается.
+    читает sitemap.xml — какие страницы появились и пропали; ищет упоминания по названиям в поиске Яндекса и раз в месяц
+    берёт спрос на бренд в Вордстате{% if not wordstat %} — для этого нужны WORDSTAT_API_KEY и WORDSTAT_FOLDER_ID{% endif %}.
+    robots.txt соблюдается.
     «Проверить сейчас» — сборщик сделает это в течение 15 минут.</p>
   {% if source_status %}
   <ul class="feed source-status">{% for x in source_status %}

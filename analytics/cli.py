@@ -303,12 +303,12 @@ def _sync_semantics(conn: psycopg.Connection, settings: Settings, since: date, u
     return rows
 
 
-MENTION_SOURCES = "yandex,bing"  # Google Новости в России заблокированы с 2022 года — включаются в .env
+MENTION_SOURCES = "yandex"  # поиск Яндекса; bing и google_news (в России заблокированы) — по желанию в .env
 
 
 def _competitor_sources(settings: Settings, s) -> dict:
-    """Где искать упоминания: поиск Яндекса (ключ и каталог Вордстата), Bing и, если указать в MENTION_SOURCES,
-    Google Новости."""
+    """Где искать упоминания: поиск Яндекса (ключ и каталог Вордстата); Bing и Google Новости — если указать их
+    в MENTION_SOURCES."""
     wanted = {x.strip() for x in (os.environ.get("MENTION_SOURCES") or MENTION_SOURCES).split(",") if x.strip()}
     sources = {}
     if "yandex" in wanted and settings.wordstat_folder_id:

@@ -128,6 +128,10 @@ def test_check_finds_changes_new_pages_and_mentions():
         status = {x["source"]: x for x in competitors.sources_status(conn)}
         assert status["yandex"]["error"] is None and status["yandex"]["found"] == 4  # 2 названия × 2 результата
         assert "защищённое соединение" in status["google_news"]["error"] and status["google_news"]["ok_at"] is None
+        # источник выключили — его состояние со страницы уходит
+        competitors.request_check(conn)
+        competitors.check(conn, fake, {"yandex": lambda q: found}, None, [225], date(2026, 11, 24), log=lambda _: None)
+        assert [x["source"] for x in competitors.sources_status(conn)] == ["yandex"]
         assert competitors.changes(conn, cid) == []  # первая проверка только запоминает
         # на следующий день: новая страница в sitemap, цена и title поменялись
         site["https://ex.ru/"] = (200, PAGE.replace("250 руб.", "270 руб.").replace("Пример", "Пример 2"))
