@@ -1284,7 +1284,8 @@ def competitors_page(conn: psycopg.Connection, settings: Settings, f: Filters, p
     return {"competitors": [c for c in rows if c["removed_at"] is None],
             "removed": [c for c in rows if c["removed_at"] is not None],
             "feed": safe("Лента изменений", lambda: competitors.changes(conn, None, 60), []),
-            "sources": MENTION_SOURCES, "wordstat": bool(settings.wordstat_folder_id), "message": message}
+            "sources": MENTION_SOURCES, "wordstat": bool(settings.wordstat_folder_id), "message": message,
+            "source_status": safe("Источники упоминаний", lambda: competitors.sources_status(conn), [])}
 
 
 def competitors_action(conn: psycopg.Connection, settings: Settings, f: Filters,

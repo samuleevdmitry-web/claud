@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 import tomllib
@@ -302,13 +303,20 @@ def _sync_semantics(conn: psycopg.Connection, settings: Settings, since: date, u
     return rows
 
 
+MENTION_SOURCES = "yandex,bing"  # Google Новости в России заблокированы с 2022 года — включаются в .env
+
+
 def _competitor_sources(settings: Settings, s) -> dict:
-    """Где искать упоминания: поиск Яндекса (ключ и каталог Вордстата), Google Новости, Bing."""
+    """Где искать упоминания: поиск Яндекса (ключ и каталог Вордстата), Bing и, если указать в MENTION_SOURCES,
+    Google Новости."""
+    wanted = {x.strip() for x in (os.environ.get("MENTION_SOURCES") or MENTION_SOURCES).split(",") if x.strip()}
     sources = {}
-    if settings.wordstat_folder_id:
+    if "yandex" in wanted and settings.wordstat_folder_id:
         sources["yandex"] = lambda query: web.yandex(s, settings.wordstat_api_key, settings.wordstat_folder_id, query)
-    sources["google_news"] = lambda query: web.google_news(s, query)
-    sources["bing"] = lambda query: web.bing(s, query)
+    if "bing" in wanted:
+        sources["bing"] = lambda query: web.bing(s, query)
+    if "google_news" in wanted:
+        sources["google_news"] = lambda query: web.google_news(s, query)
     return sources
 
 

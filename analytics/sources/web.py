@@ -54,7 +54,20 @@ def fetch(s: requests.Session, url: str, limit: int = PAGE_LIMIT, timeout: float
                     break
             return resp.status_code, bytes(body[:limit]), resp.url
     except requests.RequestException as exc:
-        raise WebError(f"{url}: {type(exc).__name__}: {str(exc)[:200]}") from exc
+        raise WebError(f"{urlsplit(url).netloc}: {reason(exc)}") from exc
+
+
+def reason(exc: requests.RequestException) -> str:
+    """Причина сбоя по-русски, без длинных адресов и стека."""
+    if isinstance(exc, requests.exceptions.SSLError):
+        return "не удалось установить защищённое соединение — сайт недоступен из этой сети или заблокирован"
+    if isinstance(exc, requests.exceptions.Timeout):
+        return "не ответил вовремя"
+    if isinstance(exc, requests.exceptions.TooManyRedirects):
+        return "слишком много перенаправлений"
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        return "нет соединения — сайт недоступен из этой сети"
+    return type(exc).__name__
 
 
 def _decode(body: bytes) -> str:
@@ -347,7 +360,7 @@ def yandex(s: requests.Session, api_key: str, folder_id: str, query: str, region
     try:
         resp = s.post(YANDEX_SEARCH_URL, json=body, headers=headers, timeout=60)
     except requests.RequestException as exc:
-        raise WebError(f"Яндекс: {type(exc).__name__}") from exc
+        raise WebError(f"Яндекс: {reason(exc)}") from exc
     if resp.status_code != 200:
         hint = " — нужна роль search-api.webSearch.user у ключа" if resp.status_code in (401, 403) else ""
         raise WebError(f"Яндекс: HTTP {resp.status_code}{hint}: {resp.text[:200]}")

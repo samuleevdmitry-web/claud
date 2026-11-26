@@ -112,7 +112,10 @@ def test_check_finds_changes_new_pages_and_mentions():
     fake = FakeWeb(site)
     found = [web.Mention("https://ex.ru/news", "свой сайт", "", None, "yandex"),
              web.Mention("https://forum.ru/t/5", "Отзывы о Текстиль Плюс", "", None, "yandex")]
-    sources = {"yandex": lambda q: found}
+    def blocked(q):
+        raise web.WebError("news.google.com: не удалось установить защищённое соединение")
+
+    sources = {"yandex": lambda q: found, "google_news": blocked}
     with db.connect(TEST_DATABASE_URL) as conn:
         conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
         db.apply_schema(conn)
@@ -120,6 +123,11 @@ def test_check_finds_changes_new_pages_and_mentions():
         assert competitors.active(conn, only_requested=True)  # новый — проверяется сразу
         assert competitors.check(conn, fake, sources, None, [225], date(2026, 11, 24), log=lambda _: None) == 1
         assert competitors.active(conn, only_requested=True) == []
+        # недоступный источник упоминаний — не ошибка проверки конкурента, а состояние источника
+        assert conn.execute("SELECT last_error FROM competitors").fetchone()[0] is None
+        status = {x["source"]: x for x in competitors.sources_status(conn)}
+        assert status["yandex"]["error"] is None and status["yandex"]["found"] == 4  # 2 названия × 2 результата
+        assert "защищённое соединение" in status["google_news"]["error"] and status["google_news"]["ok_at"] is None
         assert competitors.changes(conn, cid) == []  # первая проверка только запоминает
         # на следующий день: новая страница в sitemap, цена и title поменялись
         site["https://ex.ru/"] = (200, PAGE.replace("250 руб.", "270 руб.").replace("Пример", "Пример 2"))

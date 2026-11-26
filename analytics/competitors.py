@@ -188,15 +188,22 @@ def check_sitemap(conn: psycopg.Connection, s, robots: web.Robots, c: dict, toda
 Search = Callable[[str], list[web.Mention]]
 
 
-def find_mentions(conn: psycopg.Connection, c: dict, sources: dict[str, Search], log: Callable[[str], None]) -> list[str]:
-    errors, found = [], 0
-    for search in sources.values():
+def find_mentions(conn: psycopg.Connection, c: dict, sources: dict[str, Search], log: Callable[[str], None],
+                  status: dict[str, dict] | None = None) -> list[str]:
+    """Упоминания конкурента по всем источникам. Сбой источника пишется в status (общий для проверки), а не в
+    ошибки конкурента: сайт конкурента при этом проверен."""
+    status = status if status is not None else {}
+    found = 0
+    for source, search in sources.items():
+        st = status.setdefault(source, {"found": 0, "error": None, "ok": False})
         for name in names(c):
             try:
                 mentions = search(f'"{name}"')
             except web.WebError as exc:
-                errors.append(str(exc))
+                st["error"] = str(exc)
                 break  # источник не отвечает — остальные названия по нему не спрашиваем
+            st["ok"] = True
+            st["found"] += len(mentions)
             for m in mentions:
                 if c["site"] and web.same_site(m.url, c["site"]):
                     continue  # свой сайт конкурента — не упоминание
@@ -207,7 +214,21 @@ def find_mentions(conn: psycopg.Connection, c: dict, sources: dict[str, Search],
                 found += cur.rowcount
             time.sleep(web.PAUSE)
     log(f"  упоминаний новых: {found}")
-    return errors
+    return []
+
+
+def save_sources(conn: psycopg.Connection, status: dict[str, dict]) -> None:
+    for source, st in status.items():
+        conn.execute("""
+            INSERT INTO mention_sources (source, checked_at, ok_at, found, error)
+            VALUES (%(s)s, now(), CASE WHEN %(ok)s THEN now() END, %(f)s, %(e)s)
+            ON CONFLICT (source) DO UPDATE SET checked_at = now(), found = EXCLUDED.found, error = EXCLUDED.error,
+                ok_at = coalesce(EXCLUDED.ok_at, mention_sources.ok_at)
+        """, {"s": source, "ok": st["ok"], "f": st["found"], "e": (st["error"] or "")[:500] or None})
+
+
+def sources_status(conn: psycopg.Connection) -> list[dict]:
+    return _rows(conn, "SELECT * FROM mention_sources ORDER BY source")
 
 
 def update_demand(conn: psycopg.Connection, c: dict, wordstat, regions: list[int], today: date) -> list[str]:
@@ -234,7 +255,7 @@ def check(conn: psycopg.Connection, s, sources: dict[str, Search], wordstat, reg
           only_requested: bool = False, log: Callable[[str], None] = print) -> int:
     """Проверить конкурентов: страницы, sitemap, упоминания, спрос. Возвращает число проверенных."""
     robots = web.Robots(s)
-    done = 0
+    done, status = 0, {}
     for c in active(conn, only_requested):
         log(f"=== конкурент {c['name']} ({c['site'] or 'без сайта'})")
         errors = check_pages(conn, s, robots, c["competitor_id"], log)
@@ -242,11 +263,13 @@ def check(conn: psycopg.Connection, s, sources: dict[str, Search], wordstat, reg
             errors += check_sitemap(conn, s, robots, c, today, log)
         except web.WebError as exc:
             errors.append(str(exc))
-        errors += find_mentions(conn, c, sources, log)
+        errors += find_mentions(conn, c, sources, log, status)
         errors += update_demand(conn, c, wordstat, regions, today)
         conn.execute("UPDATE competitors SET checked_at = now(), check_requested_at = NULL, last_error = %s "
                      "WHERE competitor_id = %s", ("; ".join(errors)[:2000] or None, c["competitor_id"]))
         done += 1
+    if status:
+        save_sources(conn, status)
     return done
 
 

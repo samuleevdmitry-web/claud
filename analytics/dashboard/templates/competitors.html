@@ -26,9 +26,17 @@
   <div class="chart-title">Как это работает</div>
   <p class="note">Сборщик раз в день проверяет каждого конкурента: снимает отслеживаемые страницы (главная — сразу,
     остальные добавляются ниже) и сравнивает с прошлым снимком — ответ сервера, title, description, H1, текст и цены;
-    читает sitemap.xml — какие страницы появились и пропали; ищет упоминания по названиям в
-    {% if wordstat %}поиске Яндекса, {% endif %}Google Новостях и Bing; раз в месяц берёт спрос на бренд в Вордстате{% if not wordstat %} (нужны
-    WORDSTAT_API_KEY и WORDSTAT_FOLDER_ID){% endif %}. robots.txt соблюдается. «Проверить сейчас» — сборщик сделает это в течение 15 минут.</p>
+    читает sitemap.xml — какие страницы появились и пропали; ищет упоминания по названиям{% if wordstat %} в поиске Яндекса{% endif %}
+    и в Bing (Google Новости в России заблокированы — включаются строкой MENTION_SOURCES в .env); раз в месяц берёт спрос на бренд
+    в Вордстате{% if not wordstat %} (нужны WORDSTAT_API_KEY и WORDSTAT_FOLDER_ID){% endif %}. robots.txt соблюдается.
+    «Проверить сейчас» — сборщик сделает это в течение 15 минут.</p>
+  {% if source_status %}
+  <ul class="feed source-status">{% for x in source_status %}
+    <li><strong>{{ sources.get(x.source, x.source) }}</strong> —
+      {% if x.error %}<span class="bad">не ответил при проверке {{ x.checked_at|local }}: {{ x.error }}</span>{% if x.ok_at %} <span class="muted small">(последний раз работал {{ x.ok_at|local }})</span>{% endif %}
+      {% else %}<span class="good">работает</span> <span class="muted small">— проверка {{ x.checked_at|local }}, результатов {{ x.found|int }}</span>{% endif %}</li>
+  {% endfor %}</ul>
+  {% endif %}
   <form method="post" action="/competitors/action" class="edit-form">
     {{ hidden() }}<input type="hidden" name="action" value="add">
     <label>Название <input type="text" name="name" required placeholder="например, Текстиль Плюс"></label>
