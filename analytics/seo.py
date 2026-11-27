@@ -27,8 +27,10 @@ from urllib.parse import urlsplit
 
 import psycopg
 
+from analytics import serp as serp_data
 from analytics.format import fmt_dec, fmt_int, fmt_pct
 from analytics.keywords import load_keywords
+from analytics.sources.arsenkin import domain as arsenkin_domain
 from analytics.sources.semantics import normalize
 
 WINDOW = 28           # дней в окне сравнения: последние 28 дней данных против 28 до них
@@ -88,6 +90,7 @@ class Key:
     focus: bool = False
     target: int = 3
     brand: bool = False
+    serp: dict = field(default_factory=dict)  # выдача (Arsenkin): yandex/google → место, ТОП-10; подсветки; кластер
 
     @property
     def ctr(self) -> float | None:
@@ -107,9 +110,16 @@ class Key:
 
     @property
     def position(self) -> float | None:
-        """Позиция для решений: Вебмастер, если показов достаточно; иначе RabbitSeo; иначе Вебмастер по малым данным."""
+        """Позиция для решений: Вебмастер, если показов достаточно; иначе выдача Яндекса (Arsenkin, точное место на
+        дату); иначе RabbitSeo; иначе Вебмастер по малым данным."""
         if self.pos is not None and self.imp >= MIN_IMP:
             return self.pos
+        y = self.serp.get("yandex")
+        if y:
+            if y["position"]:
+                return float(y["position"])
+            # в ТОП-depth нет: Вебмастер может знать место глубже, иначе — нет в выдаче
+            return self.pos if self.pos is not None and self.pos > y["depth"] else None
         if self.rabbit_pos is not None:
             return float(self.rabbit_pos)
         return self.pos
@@ -128,6 +138,7 @@ class Snapshot:
     keys: dict[str, Key]
     rabbit_last: date | None = None
     sheet_last: date | None = None
+    competitor_domains: dict = field(default_factory=dict)  # домен → название (раздел «Конкуренты»)
     days_cur: int = 0      # дней с данными Вебмастера в окне (сборщик мог не работать — тогда меньше 28)
     days_prev: int = 0
 
@@ -274,6 +285,12 @@ def collect(conn: psycopg.Connection, host_id: str, with_semantics: bool = True)
             "SELECT norm, phrase, target FROM seo_focus WHERE host_id = %s AND removed_at IS NULL", (host_id,)).fetchall():
         k = key(norm, phrase)
         k.focus, k.target = True, target
+    if with_semantics:  # выдача снимается для основного сайта
+        for norm, data in serp_data.latest(conn, project).items():
+            if norm in keys:
+                keys[norm].serp = data
+    snap.competitor_domains = {arsenkin_domain(site): name for name, site in conn.execute(
+        "SELECT name, site FROM competitors WHERE removed_at IS NULL AND site <> ''").fetchall()}
     return snap
 
 
@@ -329,7 +346,42 @@ def _observed(snap: Snapshot, k: Key) -> str:
                      + (f" (28 дней назад — {k.rabbit_prev})" if k.rabbit_prev is not None else ""))
     if k.sheet_pos is not None:
         parts.append(f"таблица семантики {k.sheet_date:%d.%m}: {k.sheet_pos}")
+    serp_text = _serp_observed(snap, k)
+    if serp_text:
+        parts.append(serp_text)
     return "; ".join(parts) + "."
+
+
+def _serp_seen(k: Key, snap: Snapshot) -> dict:
+    """Кто в ТОП-10 Яндекса: маркетплейсы, площадки, конкуренты из раздела «Конкуренты»."""
+    top = (k.serp.get("yandex") or {}).get("top") or []
+    competitors = []
+    for x in top:
+        name = next((n for d, n in snap.competitor_domains.items() if d and (x["domain"] == d or x["domain"].endswith("." + d))),
+                    None)
+        if name and name not in competitors:
+            competitors.append(name)
+    return {"marketplaces": sum(1 for x in top if x["kind"] == "marketplace"),
+            "boards": sum(1 for x in top if x["kind"] == "board"), "competitors": competitors, "top": top}
+
+
+def _serp_observed(snap: Snapshot, k: Key) -> str:
+    parts = []
+    for engine, title in (("yandex", "Яндекса"), ("google", "Google")):
+        e = k.serp.get(engine)
+        if e:
+            parts.append(f"выдача {title} {e['date']:%d.%m} (Arsenkin): "
+                         + (f"место {e['position']}" if e["position"] else f"нет в ТОП-{e['depth']}"))
+    if not parts:
+        return ""
+    seen = _serp_seen(k, snap)
+    if seen["top"]:
+        extra = [f"маркетплейсов {seen['marketplaces']}" if seen["marketplaces"] else "",
+                 f"площадок-каталогов {seen['boards']}" if seen["boards"] else "",
+                 f"конкуренты: {', '.join(seen['competitors'])}" if seen["competitors"] else ""]
+        extra = [x for x in extra if x]
+        parts.append("в ТОП-10 Яндекса " + ("— " + ", ".join(extra) if extra else "— только сайты"))
+    return "; ".join(parts)
 
 
 def _baseline(snap: Snapshot, k: Key) -> dict:
@@ -350,10 +402,50 @@ def _cluster(k: Key, by_page: dict[str, list[Key]]) -> list[str]:
     return [x.phrase for x in sorted(by_page.get(k.page, []), key=lambda x: -x.imp) if x.norm != k.norm][:5]
 
 
+def serp_step(k: Key, snap: Snapshot, tail: str = "") -> str:
+    """Шаг «разобрать выдачу»: по съёму Arsenkin — конкретные адреса ТОП-3; без съёма — сделать вручную."""
+    y = k.serp.get("yandex")
+    if not y or not y["top"]:
+        return SERP_STEP.format(p=k.phrase) + tail
+    seen = _serp_seen(k, snap)
+    leaders = ", ".join(x["url"] for x in y["top"][:3])
+    text = (f"Разобрать ТОП-3 Яндекса на {y['date']:%d.%m}: {leaders} — формат страниц, ассортимент, цены, доставка, "
+            "отзывы; что у них есть, а у нас нет.")
+    if seen["marketplaces"] >= 3:
+        text += (f" В ТОП-10 {seen['marketplaces']} маркетплейсов — по запросу ищут товар на площадках: нужна и сильная "
+                 "карточка на маркетплейсе, а не только страница сайта.")
+    return text + tail
+
+
+def _market_note(k: Key, snap: Snapshot) -> str:
+    seen = _serp_seen(k, snap) if k.serp.get("yandex") else None
+    if not seen or not seen["top"]:
+        return ""
+    note = ""
+    if seen["marketplaces"] >= 3:
+        note += f" В ТОП-10 Яндекса {seen['marketplaces']} маркетплейсов: часть спроса уходит на площадки."
+    if seen["competitors"]:
+        note += f" Из наших конкурентов в ТОП-10: {', '.join(seen['competitors'])}."
+    return note
+
+
+def highlight_step(k: Key) -> list[str]:
+    h = k.serp.get("highlights")
+    if not h or not h["words"]:
+        return []
+    return [(f"Подсветки Яндекса на {h['date']:%d.%m}: {', '.join(h['words'][:12])} — эти слова поиск считает ответом на "
+             "запрос: использовать в title, description, H1 и тексте страницы (естественно, без повторов).")]
+
+
 def _rec(snap: Snapshot, k: Key, lane: str, priority: str, by_page: dict[str, list[Key]], norms: dict[str, float]) -> Rec:
     p, page = k.phrase, _path(k.page)
     cluster = _cluster(k, by_page)
     cluster_text = f" Близкие запросы той же страницы: {', '.join(cluster)}." if cluster else ""
+    by_serp = k.serp.get("cluster")
+    if by_serp and len(by_serp["phrases"]) > 1:
+        others = [x for x in by_serp["phrases"] if normalize(x) != k.norm][:8]
+        cluster_text = (f" Кластер по выдаче (Arsenkin, {by_serp['date']:%d.%m}): {', '.join(others)} — у этих запросов "
+                        "общий ТОП, их закрывает одна страница.")
     owner = (f"Страница-владелец — {page}: Яндекс сам показывает её по запросу." if k.page
              else "Выбрать страницу-владельца: существующую, которая лучше всего отвечает на запрос, или новую (планируется).")
     pos = k.position
@@ -364,7 +456,7 @@ def _rec(snap: Snapshot, k: Key, lane: str, priority: str, by_page: dict[str, li
         actions = [(f"Сверить даты: что менялось на странице {page} в последние 4–6 недель (тексты, цены, наличие, адрес, "
                     "редиректы); если падение совпало с правкой — вернуть убранное."),
                    "Вебмастер → «Диагностика» и «Страницы в поиске»: не исключена ли страница, нет ли ошибок.",
-                   SERP_STEP.format(p=p) + " Кто занял места выше.",
+                   serp_step(k, snap, " Кто занял места выше."),
                    "Проверить, не начал ли Яндекс показывать по запросу другую страницу сайта (см. «Каннибализация»)."]
         acceptance = f"позиция вернулась к {_pos(k.pos_prev)} или лучше за 28 дней после правок"
     elif lane == "defend":
@@ -378,13 +470,13 @@ def _rec(snap: Snapshot, k: Key, lane: str, priority: str, by_page: dict[str, li
         title = f"«{p}»: позиция {fmt_dec(pos, 1)} — до ТОП-3 недалеко" if pos and pos <= 10 else \
             f"«{p}»: позиция {fmt_dec(pos, 1)} — вывести в ТОП-10"
         inferred = ("Яндекс уже считает страницу подходящей; рост даст доработка страницы под запрос, ссылки на неё и "
-                    "коммерческие факторы (ассортимент, цены, доставка, контакты).")
+                    "коммерческие факторы (ассортимент, цены, доставка, контакты)." + _market_note(k, snap))
         actions = [owner,
                    f"Проверить, что «{p}» естественно отражён в title, H1 и первом экране страницы — без повторов и спама.",
                    "Дополнить страницу тем, что нужно покупателю по этому запросу: ассортимент, характеристики, цены, "
                    "наличие, фото, условия опта и доставки." + cluster_text,
                    "Поставить 2–3 внутренние ссылки на страницу из близких разделов каталога и статей с понятным текстом ссылки.",
-                   SERP_STEP.format(p=p),
+                   serp_step(k, snap), *highlight_step(k),
                    "Проверить скорость и мобильную версию страницы (Вебмастер → «Диагностика»)."]
         acceptance = "позиция улучшилась минимум на 2 и вошла в ТОП-10 (затем ТОП-3) за 4–6 недель"
     elif lane == "ctr":
@@ -395,7 +487,7 @@ def _rec(snap: Snapshot, k: Key, lane: str, priority: str, by_page: dict[str, li
         actions = [(f"Переписать title и description страницы {page} под запрос: что за товар, опт, цена от…, наличие, "
                     "доставка; без капса и перечисления ключей."),
                    "Проверить микроразметку товаров (Product/Offer с ценой и наличием) и фавикон — они меняют вид сниппета.",
-                   SERP_STEP.format(p=p) + " Что обещают сниппеты соседей."]
+                   serp_step(k, snap, " Что обещают сниппеты соседей."), *highlight_step(k)]
         acceptance = f"CTR не ниже {fmt_pct(norm)} при тех же позициях за 28 дней после правки"
     elif lane == "consolidate":
         pages = sorted((x for x in k.pages if x["days"] >= SWITCH_DAYS), key=lambda x: (x["pos"] or 99, -x["imp"]))
@@ -416,27 +508,29 @@ def _rec(snap: Snapshot, k: Key, lane: str, priority: str, by_page: dict[str, li
         actions = [owner + " Если подходящей нет — создать страницу под запрос (планируемая) без тонких дублей.",
                    "Проверить, что страница в индексе (Вебмастер → «Страницы в поиске») и не закрыта robots или noindex.",
                    f"Отразить «{p}» в title, H1 и тексте; поставить ссылки на страницу из меню или каталога.",
-                   SERP_STEP.format(p=p)]
+                   serp_step(k, snap), *highlight_step(k)]
         acceptance = "по запросу появились показы в Вебмастере, затем позиция в ТОП-50 → ТОП-20"
     elif lane == "head_term":
         title = f"«{p}»: ведущий запрос — цель ТОП-{min(k.target, 3)}"
         inferred = ("Самый востребованный запрос рынка определяет долю спроса; трудность меняет срок и объём работ, но не "
-                    "снимает цель.")
+                    "снимает цель." + _market_note(k, snap))
         actions = [f"Цель — ТОП-{min(k.target, 3)} по «{p}», сверхцель — 1-е место.",
                    owner + " Одна страница на запрос: остальные ссылаются на неё.",
                    "Собрать кластер: близкие запросы раскрыть на той же странице, а не плодить отдельные." + cluster_text,
-                   SERP_STEP.format(p=p) + " Разрывы записать по отдельности: формат, глубина ассортимента, цены, "
-                   "доверие (отзывы, сроки работы, реквизиты), ссылки на сайт.",
+                   serp_step(k, snap, " Разрывы записать по отдельности: формат, глубина ассортимента, цены, "
+                                      "доверие (отзывы, сроки работы, реквизиты), ссылки на сайт."),
+                   *highlight_step(k),
                    "Перелинковка: ссылки на страницу-владельца с главной, из меню и родственных категорий.",
                    "Внешние упоминания: отраслевые каталоги, площадки, Яндекс Бизнес — без покупки ссылок."]
-        acceptance = MILESTONES + " Проверка — Вебмастер (средняя позиция за 28 дней) и RabbitSeo (ежедневно)."
+        acceptance = MILESTONES + (" Проверка — Вебмастер (средняя позиция за 28 дней), выдача Arsenkin (раз в неделю, "
+                                   "точное место) и RabbitSeo (ежедневно).")
     else:  # strategic
         title = f"«{p}»: позиция {_pos(pos)} — долгая работа"
         inferred = "Запрос нужен, но страница пока далеко: нужен поэтапный план — содержание, структура, ссылки."
         actions = [owner,
                    "Доработать страницу под запрос: содержание, ассортимент, характеристики, коммерческие блоки." + cluster_text,
                    "Перелинковка из каталога и статей; внешние упоминания.",
-                   SERP_STEP.format(p=p)]
+                   serp_step(k, snap), *highlight_step(k)]
         acceptance = MILESTONES
     if k.focus and lane != "head_term":
         acceptance += f". Цель продвижения — ТОП-{k.target}; " + MILESTONES.lower()
@@ -820,18 +914,24 @@ def impact(conn: psycopg.Connection, host_id: str, norm: str | None, page: str |
         """, {"p": project, "n": norm, "b1": b1, "b2": b2, "a1": a1,
               "a2": a1 + timedelta(days=WINDOW - 1) if lag else date.max}).fetchone()
         rb, ra = (float(rb) if rb is not None else None), (float(ra) if ra is not None else None)
+    rank_label = "RabbitSeo"
+    if project and (rb is None or ra is None):
+        rb = serp_data.positions_between(conn, project, norm, b1, b2)
+        ra = serp_data.positions_between(conn, project, norm, a1, a1 + timedelta(days=WINDOW - 1) if lag else date.max)
+        rank_label = "выдача Яндекса (Arsenkin)"
     pos_effect = clicks_effect = None
     if before.pos is not None and after.pos is not None:
         pos_effect = (after.pos - before.pos) - (control_shift or 0.0)
     if before.clicks and days_b and days_a:
         ratio = (after.clicks / days_a) / (before.clicks / days_b)
         clicks_effect = ratio / (control_clicks or 1.0) - 1
-    verdict, tone, text = _verdict(before, after, pos_effect, clicks_effect, rb, ra, lag)
+    verdict, tone, text = _verdict(before, after, pos_effect, clicks_effect, rb, ra, lag, rank_label)
     return Impact(before, after, page_b, page_a, control_shift, control_clicks, pos_effect, clicks_effect, rb, ra,
                   verdict, tone, text)
 
 
-def _verdict(before: Window, after: Window, pos_effect, clicks_effect, rb, ra, lag: bool) -> tuple[str, str, str]:
+def _verdict(before: Window, after: Window, pos_effect, clicks_effect, rb, ra, lag: bool,
+             rank_label: str = "RabbitSeo") -> tuple[str, str, str]:
     if lag and after.days < JUDGE_DAYS:
         return ("рано судить", "wait",
                 f"после внедрения и недели на переиндексацию данных за {after.days} дн.; судим по 14+ дням")
@@ -855,7 +955,7 @@ def _verdict(before: Window, after: Window, pos_effect, clicks_effect, rb, ra, l
     if clicks_effect is not None:
         parts.append(f"клики в день {'+' if clicks_effect >= 0 else '−'}{fmt_pct(abs(clicks_effect) * 100, 0)} сверх общего")
     if rb is not None and ra is not None:
-        parts.append(f"RabbitSeo {fmt_dec(rb, 1)} → {fmt_dec(ra, 1)}")
+        parts.append(f"{rank_label} {fmt_dec(rb, 1)} → {fmt_dec(ra, 1)}")
     text = "; ".join(parts) or "сравнить не с чем"
     if better and not worse:
         return "лучше", "good", text

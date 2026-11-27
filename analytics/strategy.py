@@ -18,6 +18,7 @@ from datetime import date, timedelta
 
 import psycopg
 
+from analytics import serp
 from analytics.strategy_seed import SEED
 
 KINDS = ("goal", "channel", "field", "metric", "kpi_block", "kpi_item")
@@ -128,6 +129,12 @@ def _orders(expr: str):
     return compute
 
 
+def _serp(engine: str, n: int):
+    def compute(conn, ctx, d1, d2):
+        return serp.top10_count(conn, ctx["project"], engine, d1, d2, n) if ctx.get("project") else None
+    return compute
+
+
 METRICS: dict[str, Metric] = {
     "visits": Metric("Визиты на сайт (без роботов)", "визитов", "up", _metrika("visits"),
                      "Метрика, «только люди». С августа 2026 Метрика не отделяла роботов — база III–IV кв. 2026 завышена."),
@@ -137,6 +144,12 @@ METRICS: dict[str, Metric] = {
     "search_clicks": Metric("Клики из поиска Яндекса", "кликов", "up", _search_clicks, "Вебмастер."),
     "brand_demand": Metric("Брендовый спрос", "запросов", "up", _brand_demand, "Вордстат, фразы бренда из wordstat.toml."),
     "top10": Metric("Запросов в ТОП-10", "запросов", "up", _top10, "RabbitSeo, последний день квартала."),
+    "serp_top10_yandex": Metric("Ключей в ТОП-10 Яндекса", "ключей", "up", _serp("yandex", 10),
+                                "Arsenkin: последний съём выдачи в квартале."),
+    "serp_top3_yandex": Metric("Ключей в ТОП-3 Яндекса", "ключей", "up", _serp("yandex", 3),
+                               "Arsenkin: последний съём выдачи в квартале."),
+    "serp_top10_google": Metric("Ключей в ТОП-10 Google", "ключей", "up", _serp("google", 10),
+                                "Arsenkin: последний съём выдачи в квартале."),
     "ad": Metric("Визиты из рекламы", "визитов", "up", _metrika("visits", "source", "ad")),
     "ad_leads": Metric("Заявки из рекламы", "заявок", "up", _metrika("leads", "source", "ad")),
     "social": Metric("Визиты из соцсетей", "визитов", "up", _metrika("visits", "source", "social")),

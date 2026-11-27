@@ -302,6 +302,35 @@ def test_competitors_page(client):
 
 
 @needs_db
+def test_serp_block_and_competitor_visibility(client, monkeypatch):
+    from analytics import serp
+
+    sep = date(2026, 9, 1)
+    data = {("month", "total"): [(sep, [], [1000, 800, 2500, 20.0, 2.5, 150.0], {})]}
+    with db.connect(TEST_DATABASE_URL) as conn:
+        sync_metrika(conn, FakeMetrikaClient([], data), 42, frozenset(), "lastsign",
+                     since=sep, until=date(2026, 9, 30), today=date(2026, 10, 2), log=lambda _: None)
+        conn.execute("INSERT INTO webmaster_summary (host_id, snapshot_date) VALUES ('https:example.ru:443', '2026-11-20')")
+        conn.execute("INSERT INTO webmaster_query_daily (host_id, date, query, impressions, clicks, position) "
+                     "VALUES ('https:example.ru:443', '2026-11-20', 'оксфорд', 50, 2, 8)")
+        conn.execute("INSERT INTO competitors (name, site) VALUES ('Ткани Плюс', 'tkani.ru')")
+        serp.save_top(conn, {("оксфорд", 1): ["https://tkani.ru/a", "https://example.ru/b", "https://ozon.ru/c"]},
+                      [(1, 213)], 20, date(2026, 11, 23))
+    text = client.get("/seo").text
+    assert "Arsenkin не подключён" in text
+    monkeypatch.setenv("ARSENKIN_TOKEN", "t")
+    text = client.get("/seo").text
+    assert "Кто чаще всего в ТОП-10 Яндекса" in text and "tkani.ru" in text and "маркетплейс" in text
+    assert "в «Конкурентах»" in text and "не построен" not in text
+    sent = client.post("/seo/action", data={"site": "42", "action": "serp_top"}, follow_redirects=False)
+    assert sent.status_code == 303 and "msg=serp_requested" in sent.headers["location"]
+    with db.connect(TEST_DATABASE_URL) as conn:
+        assert [r["kind"] for r in serp.pending(conn)] == ["top"]
+    comp = client.get("/competitors").text
+    assert "В ТОП-10 Яндекса" in comp and "ТОП-3: 1" in comp
+
+
+@needs_db
 def test_monthly_report_file(client, tmp_path, monkeypatch):
     aug, sep = date(2026, 8, 1), date(2026, 9, 1)
     data = {("month", "total"): [(aug, [], [1000, 800, 2500, 20.0, 2.5, 150.0], {1: (10, 9)}),

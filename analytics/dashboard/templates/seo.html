@@ -114,7 +114,8 @@
     <summary>
       <strong>«{{ x.phrase }}»</strong> <span class="badge">цель ТОП-{{ x.target }}</span>
       <span class="muted small">продвигаем с {{ x.added_at|local }}</span>
-      <div class="small">{{ metrics(x.key) }}{% if x.key and x.key.rabbit_pos is not none %} · RabbitSeo {{ x.key.rabbit_pos }} ({{ x.key.rabbit_date.strftime('%d.%m') }}){% endif %}</div>
+      <div class="small">{{ metrics(x.key) }}{% if x.key and x.key.rabbit_pos is not none %} · RabbitSeo {{ x.key.rabbit_pos }} ({{ x.key.rabbit_date.strftime('%d.%m') }}){% endif %}
+        {% if x.key %}{% for engine, title in (('yandex', 'Яндекс'), ('google', 'Google')) %}{% set e = x.key.serp.get(engine) %}{% if e %} · {{ title }} {{ e.date.strftime('%d.%m') }}: {{ e.position or 'нет в ТОП-' ~ e.depth }}{% endif %}{% endfor %}{% endif %}</div>
     </summary>
     <div class="plan-body">
       <p><strong>С начала продвижения:</strong> {{ impact_cell(x.progress) }}</p>
@@ -172,6 +173,62 @@
 </div>
 {% endguard %}
 
+<h2 id="serp">Выдача Яндекса и Google <span class="h2-note">Arsenkin Tools: точное место сайта на дату и кто стоит в ТОПе</span></h2>
+{% guard "Выдача (Arsenkin)" %}
+<div class="card table-card">
+  {% if not serp or not serp.configured %}
+  <p class="muted">Arsenkin не подключён: добавьте строку ARSENKIN_TOKEN=… в .env (токен — в профиле arsenkin.ru, раздел API) и
+    перезапустите сборщик. Тогда раз в неделю он будет снимать ТОП выдачи по продвигаемым, ведущим и самым частотным ключам.</p>
+  {% elif not serp.primary %}
+  <p class="muted">Выдача снимается для основного сайта — переключитесь на него вверху страницы.</p>
+  {% else %}
+  {% if serp.status %}
+  <table>
+    <thead><tr><th>Поисковик</th><th>Съём</th><th class="num">Ключей</th><th class="num">ТОП-3</th><th class="num">ТОП-10</th>
+      <th class="num">11–{{ serp.depth }}</th><th class="num">Нет в ТОП-{{ serp.depth }}</th></tr></thead>
+    <tbody>{% for engine, x in serp.status.items() %}
+      <tr><td>{{ 'Яндекс' if engine == 'yandex' else 'Google' }}</td><td>{{ x.date.strftime('%d.%m.%Y') }}</td><td class="num">{{ x.checked|int }}</td>
+        <td class="num">{{ x.top3|int }}</td><td class="num">{{ x.top10|int }}</td><td class="num">{{ x.deeper|int }}</td><td class="num">{{ x.absent|int }}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+  {% else %}<p class="muted">Съёмов ещё не было: первый — в ближайший понедельник или по кнопке ниже.</p>{% endif %}
+  <div class="rec-forms">
+    <form method="post" action="/seo/action" class="inline-form"><input type="hidden" name="site" value="{{ f.counter_id }}">
+      <button type="submit" name="action" value="serp_top" class="secondary">Снять выдачу сейчас</button>
+      <span class="small muted">до {{ serp.keys_limit }} ключей, ТОП-{{ serp.depth }}: продвигаемые → ведущие → частотные из семантики</span></form>
+    <form method="post" action="/seo/action" class="inline-form"><input type="hidden" name="site" value="{{ f.counter_id }}">
+      <button type="submit" name="action" value="serp_highlights" class="secondary">Подсветки Яндекса</button>
+      <span class="small muted">для продвигаемых и ведущих ключей — слова для title, description и текста</span></form>
+    <form method="post" action="/seo/action" class="inline-form"><input type="hidden" name="site" value="{{ f.counter_id }}">
+      <button type="submit" name="action" value="serp_clustering" class="secondary">Кластеризовать семантику</button>
+      <span class="small muted">по выдаче, до 500 частотных фраз: одна страница на группу{% if serp.clusters %} · последняя {{ serp.clusters[0]|local }}: {{ serp.clusters[2] }} групп из {{ serp.clusters[1] }} фраз{% endif %}</span></form>
+  </div>
+  {% if serp.requests %}
+  <details class="list"><summary>Запросы к Arsenkin — {{ serp.requests|length }}</summary>
+    <ul>{% for r in serp.requests %}<li>{{ r.created_at|local }} — {{ serp.kinds.get(r.kind, r.kind) }}:
+      {% if r.error %}<span class="bad">{{ r.error }}</span>{% elif r.done_at %}готово, {{ r.result }}{% elif r.started_at %}выполняется{% else %}ждёт сборщика{% endif %}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+  {% if serp.domains %}
+  <div class="chart-title" style="margin-top:12px">Кто чаще всего в ТОП-10 Яндекса по нашим ключам</div>
+  <table>
+    <thead><tr><th>Сайт</th><th>Тип</th><th class="num">Ключей в ТОП-10</th><th class="num">Средняя позиция</th><th></th></tr></thead>
+    <tbody>{% for d in serp.domains %}
+      <tr><td>{{ d.domain }}</td><td class="small">{{ serp.kind_names[d.kind] }}</td>
+        <td class="num">{{ d.in_top|int }}{% if d.prev_date %} <span class="muted small">(было {{ d.in_top_prev|int }})</span>{% endif %}</td>
+        <td class="num">{{ d.avg_position|dec }}</td>
+        <td>{% if d.domain == serp.project or d.domain.endswith('.' ~ serp.project) %}<span class="badge">мы</span>
+          {% elif d.domain in serp.known %}<span class="badge badge-muted">в «Конкурентах»</span>
+          {% elif d.kind == 'site' %}<form method="post" action="/competitors/action" class="inline"><input type="hidden" name="site" value="{{ f.counter_id }}">
+            <input type="hidden" name="action" value="add"><input type="hidden" name="name" value="{{ d.domain }}"><input type="hidden" name="domain" value="{{ d.domain }}">
+            <button type="submit" class="link-button">в конкуренты</button></form>{% endif %}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+  {% endif %}
+  {% endif %}
+</div>
+{% endguard %}
+
 <h2 id="pick">Выбрать ключи для продвижения</h2>
 {% guard "Выбор ключей" %}
 <form class="card kw-filters" method="get" action="/seo#pick">
@@ -203,7 +260,7 @@
   {% if pick.rows %}
   <table class="kw-table">
     <thead><tr><th></th><th>Фраза</th><th class="num">Спрос/мес</th><th class="num">Показы</th><th class="num">Клики</th><th class="num">CTR</th>
-      <th class="num">Позиция</th><th class="num">RabbitSeo</th><th>Страница в выдаче</th><th>Что видно</th></tr></thead>
+      <th class="num">Позиция</th><th class="num">RabbitSeo</th><th class="num" title="место в выдаче на дату съёма Arsenkin">Выдача Я / G</th><th>Страница в выдаче</th><th>Что видно</th></tr></thead>
     <tbody>{% for r in pick.rows %}
       <tr>
         <td>{% if r.focus %}<span class="badge badge-focus" title="уже продвигаем">✓</span>{% else %}<input type="checkbox" name="k" value="{{ r.phrase }}" aria-label="{{ r.phrase }}">{% endif %}</td>
@@ -213,6 +270,7 @@
         <td class="num">{{ r.ctr|pct if r.ctr is not none else '' }}</td>
         <td class="num">{{ r.pos|dec if r.pos is not none else '' }}</td>
         <td class="num">{{ r.rabbit if r.rabbit is not none else '' }}</td>
+        <td class="num">{% if r.serp_yandex %}{{ r.serp_yandex.position or '—' }}{% endif %}{% if r.serp_google %} / {{ r.serp_google.position or '—' }}{% endif %}</td>
         <td class="label" title="{{ r.page or '' }}">{{ r.path }}</td>
         <td>{% for l in r.lanes %}<span class="badge badge-muted">{{ l }}</span> {% endfor %}</td>
       </tr>{% endfor %}

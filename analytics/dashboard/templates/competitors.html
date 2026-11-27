@@ -55,7 +55,8 @@
       <button type="submit" class="secondary">Проверить всех сейчас</button></form></div>
   <table>
     <thead><tr><th>Конкурент</th><th>Проверен</th><th class="num">Изменений</th><th class="num">Страниц в sitemap</th>
-      <th class="num">Новых страниц</th><th class="num">Упоминаний</th><th class="num">Спрос на бренд</th></tr></thead>
+      <th class="num">Новых страниц</th><th class="num">Упоминаний</th><th class="num">Спрос на бренд</th>
+      <th class="num" title="по нашим ключам, последний съём выдачи Arsenkin">В ТОП-10 Яндекса</th></tr></thead>
     <tbody>{% for c in competitors %}
       <tr><td><a href="#c-{{ c.competitor_id }}">{{ c.name }}</a>{% if c.site %} <span class="muted small">{{ c.site }}</span>{% endif %}
           {% if c.last_error %}<div class="small bad" title="{{ c.last_error }}">есть ошибки проверки</div>{% endif %}</td>
@@ -63,7 +64,9 @@
         <td class="num">{{ c.changes|int }}</td><td class="num">{{ c.urls|int if c.urls else '—' }}</td>
         <td class="num">{{ c.urls_new|int }}</td><td class="num">{{ c.mentions|int }}</td>
         <td class="num">{% if c.demand %}{{ c.demand.value|int }} <span class="muted small">{{ c.demand.month|month_short }}</span>
-          {% if c.demand.year_ago %}<div class="small muted">год назад {{ c.demand.year_ago|int }}</div>{% endif %}{% else %}—{% endif %}</td></tr>
+          {% if c.demand.year_ago %}<div class="small muted">год назад {{ c.demand.year_ago|int }}</div>{% endif %}{% else %}—{% endif %}</td>
+        <td class="num">{% if c.serp %}{{ c.serp.top10|int }} <span class="muted small">ТОП-3: {{ c.serp.top3|int }}</span>
+          {% if c.serp.top10_prev is not none %}<div class="small muted">было {{ c.serp.top10_prev|int }}</div>{% endif %}{% else %}—{% endif %}</td></tr>
     {% endfor %}</tbody>
   </table>
 </div>

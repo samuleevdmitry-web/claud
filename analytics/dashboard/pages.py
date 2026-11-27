@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 import psycopg
 
-from analytics import competitors, seo, strategy
+from analytics import competitors, seo, serp, strategy
 from analytics import insights as ins
 from analytics.config import Settings
 from analytics.dashboard import queries as q
@@ -45,7 +45,7 @@ STREAM_NAMES = {"search": "статистика запросов", "query_analyt
 SOURCE_NAMES = {"metrika": "Метрика: сайты", "maps": "Метрика: Карты", "webmaster": "Вебмастер",
                 "wordstat": "Вордстат", "rabbit": "RabbitSeo", "report": "Отчёт за месяц",
                 "metrika_backfill": "Метрика: догрузка новых отчётов", "semantics": "Семантика",
-                "unisender": "UniSender", "competitors": "Конкуренты"}
+                "unisender": "UniSender", "competitors": "Конкуренты", "arsenkin": "Arsenkin: выдача"}
 
 # Вкладки раздела «Трафик»: отчёты Метрики по группам, как в её интерфейсе.
 TRAFFIC_TABS = {
@@ -1020,6 +1020,8 @@ SEO_MESSAGES = {
     "busy": "Такая рекомендация уже открыта новым отчётом.",
     "run": "Отчёт пересчитан по последним данным.",
     "nothing": "Ничего не выбрано.",
+    "serp_requested": "Запрос отправлен: сборщик выполнит его в течение 15 минут (сама задача в Arsenkin — от минут до часа).",
+    "serp_busy": "Такой запрос уже ждёт выполнения.",
 }
 
 
@@ -1072,7 +1074,26 @@ def seo_page(conn: psycopg.Connection, settings: Settings, f: Filters, params: d
         "tracks": seo.TRACKS, "sorts": SEO_SORTS, "today": f.today,
         "removed": [x for x in seo.focus_keys(conn, host_id, with_removed=True) if x["removed_at"]],
         "message": message.format(n=params.get("n") or "") if message else "",
+        "serp": safe("Выдача (Arsenkin)", lambda: serp_block(conn, settings, f, project), None),
     }
+
+
+def serp_block(conn: psycopg.Connection, settings: Settings, f: Filters, project: str) -> dict:
+    """Выдача по ключам (Arsenkin): итог последнего съёма, кто чаще всего в ТОП-10, запросы по кнопкам."""
+    primary = _seo_primary(settings, f)
+    clusters = conn.execute("SELECT created_at, queries, clusters FROM serp_cluster_runs ORDER BY created_at DESC "
+                            "LIMIT 1").fetchone()
+    return {"configured": bool(settings.arsenkin_token), "primary": primary,
+            "status": serp.status(conn, project) if primary else {},
+            "domains": serp.top_domains(conn, "yandex", 15) if primary else [],
+            "requests": serp.requests_log(conn, 6), "kinds": serp.REQUEST_KINDS, "kind_names": serp.KIND_NAMES,
+            "clusters": clusters, "keys_limit": settings.arsenkin_keys, "depth": settings.arsenkin_depth,
+            "known": {seo_domain(c["site"]) for c in competitors.active(conn) if c["site"]}, "project": project}
+
+
+def seo_domain(site: str) -> str:
+    from analytics.sources.arsenkin import domain
+    return domain(site)
 
 
 def _seo_candidates(snap: seo.Snapshot, lanes: dict[str, list[str]], params: dict) -> dict:
@@ -1096,7 +1117,8 @@ def _seo_candidates(snap: seo.Snapshot, lanes: dict[str, list[str]], params: dic
         rows.append({"phrase": k.phrase, "norm": k.norm, "demand": demand, "source": source, "imp": k.imp,
                      "clicks": k.clicks, "ctr": k.ctr, "pos": k.pos, "rabbit": k.rabbit_pos, "page": k.page,
                      "path": seo._path(k.page) if k.page else "", "lanes": mine, "focus": k.focus,
-                     "position": k.position})
+                     "position": k.position,
+                     "serp_yandex": (k.serp.get("yandex") or {}), "serp_google": (k.serp.get("google") or {})})
     keyfunc = {"demand": lambda r: (-(r["demand"] or 0), -r["imp"]), "imp": lambda r: (-r["imp"], r["phrase"]),
                "pos": lambda r: (r["position"] if r["position"] is not None else 999, r["phrase"]),
                "phrase": lambda r: r["phrase"]}[sort]
@@ -1145,6 +1167,9 @@ def seo_action(conn: psycopg.Connection, settings: Settings, f: Filters, form: d
     if action == "run":
         seo_run(conn, settings, f, host_id, "пересчёт вручную")
         return "run", 0, "report"
+    if action in ("serp_top", "serp_highlights", "serp_clustering"):
+        kind = action.removeprefix("serp_")
+        return ("serp_requested" if serp.request(conn, kind) else "serp_busy"), 0, "serp"
     return "nothing", 0, ""
 
 
@@ -1281,7 +1306,11 @@ def competitors_page(conn: psycopg.Connection, settings: Settings, f: Filters, p
             c["mentions_list"] = safe(f"Упоминания «{c['name']}»", lambda cid=cid: competitors.mentions(conn, cid), [])
             c["new_urls"] = safe(f"Новые страницы «{c['name']}»", lambda cid=cid: competitors.new_urls(conn, cid, f.today), [])
     message = COMPETITOR_MESSAGES.get(params.get("msg") or "", "")
-    return {"competitors": [c for c in rows if c["removed_at"] is None],
+    active = [c for c in rows if c["removed_at"] is None]
+    vis = safe("Видимость в выдаче", lambda: serp.visibility(conn, [seo_domain(c["site"]) for c in active if c["site"]]), {})
+    for c in active:
+        c["serp"] = vis.get(seo_domain(c["site"])) if c["site"] else None
+    return {"competitors": active,
             "removed": [c for c in rows if c["removed_at"] is not None],
             "feed": safe("Лента изменений", lambda: competitors.changes(conn, None, 60), []),
             "sources": MENTION_SOURCES, "wordstat": bool(settings.wordstat_folder_id), "message": message,

@@ -30,6 +30,12 @@ class Settings:
     # Хранить адреса получателей рассылок и имена сотрудников — для списков «кто открыл, кто нет» в разделе E-mail.
     # Выключено: в базе только отпечатки адресов, списки показывают только количество.
     email_lists: bool = False
+    # Arsenkin Tools (arsenkin.ru): выдача Яндекса и Google, подсветки, кластеризация. Токен — в профиле arsenkin.ru.
+    arsenkin_token: str = ""
+    arsenkin_keys: int = 50          # сколько ключей снимать в выдаче раз в неделю (каждый ключ — платный запрос)
+    arsenkin_depth: int = 20         # глубина выдачи: 10, 20, 30, 50, 100
+    arsenkin_region_yandex: int = 213        # регион Яндекса (213 — Москва)
+    arsenkin_region_google: int = 1011969    # регион Google (1011969 — Москва); 0 — Google не снимать
 
 
 def _list(name: str) -> tuple[str, ...]:
@@ -58,4 +64,14 @@ def load_settings() -> Settings:
         site_search_param=os.environ.get("SITE_SEARCH_PARAM", "").strip() or "q",
         not_found_title=os.environ.get("NOT_FOUND_TITLE", "").strip() or "Страница не найдена",
         email_lists=os.environ.get("EMAIL_LISTS", "").strip().lower() in ("1", "on", "true", "yes", "да"),
+        arsenkin_token=os.environ.get("ARSENKIN_TOKEN", "").strip(),
+        arsenkin_keys=_int("ARSENKIN_KEYS", 50),
+        arsenkin_depth=_int("ARSENKIN_DEPTH", 20),
+        arsenkin_region_yandex=_int("ARSENKIN_REGION_YANDEX", 213),
+        arsenkin_region_google=_int("ARSENKIN_REGION_GOOGLE", 1011969),
     )
+
+
+def _int(name: str, default: int) -> int:
+    value = os.environ.get(name, "").strip()
+    return int(value) if value.lstrip("-").isdigit() else default
