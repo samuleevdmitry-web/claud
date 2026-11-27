@@ -350,3 +350,6 @@ ul.feed li { padding: 6px 0; border-top: 1px solid var(--grid); font-size: 14px;
 ul.feed li:first-child { border-top: 0; }
 .competitor h3 { margin: 0 0 4px; font-size: 17px; }
 .competitor .grid-2 { margin-top: 10px; }
+
+.inline-form label.check { flex-direction: row; align-items: center; gap: 6px; }
+.inline-form select { font: inherit; font-size: 14px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; }

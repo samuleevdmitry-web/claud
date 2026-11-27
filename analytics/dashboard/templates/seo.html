@@ -191,15 +191,20 @@
     {% endfor %}</tbody>
   </table>
   {% else %}<p class="muted">Съёмов ещё не было.</p>{% endif %}
-  <p class="note">Два способа: {% if serp.configured %}{% if serp.schedule == 'off' %}автосъём выключен (ARSENKIN_SCHEDULE=off) — запускайте кнопками ниже{% else %}сборщик снимает выдачу по API 3-го числа каждого месяца
-    (до {{ serp.keys_limit }} ключей, ТОП-{{ serp.depth }}), а кнопки ниже — когда нужно сейчас{% endif %}{% else %}API не подключён (нет ARSENKIN_TOKEN в .env){% endif %};
-    или запускайте проверки сами в интерфейсе Arsenkin и кладите выгрузки (Excel или CSV) в папку <code>imports/arsenkin</code> — сборщик
-    загрузит их в течение 15 минут: позиции сайта, ТОП выдачи, история позиций по датам. Что узнано в файле — на странице «Данные».</p>
+  <p class="note">{% if serp.configured %}Выдача снимается по кнопке ниже — когда нужно и сколько нужно (каждый ключ — платный запрос в Arsenkin){% if serp.schedule == 'monthly' %};
+    кроме того, сборщик снимает её 3-го числа каждого месяца (ARSENKIN_SCHEDULE=monthly){% endif %}.{% else %}API не подключён: добавьте ARSENKIN_TOKEN в .env
+    (токен — в профиле arsenkin.ru) — появятся кнопки запуска.{% endif %} Можно и выгрузками из интерфейса Arsenkin (Excel или CSV) в папку
+    <code>imports/arsenkin</code> — сборщик загрузит их в течение 15 минут; что узнано в файле — на странице «Данные».</p>
   {% if serp.configured %}
   <div class="rec-forms">
     <form method="post" action="/seo/action" class="inline-form"><input type="hidden" name="site" value="{{ f.counter_id }}">
-      <button type="submit" name="action" value="serp_top" class="secondary">Снять выдачу сейчас</button>
-      <span class="small muted">до {{ serp.keys_limit }} ключей, ТОП-{{ serp.depth }}: продвигаемые → ведущие → частотные из семантики</span></form>
+      <label>Какие ключи
+        <select name="scope">{% for key, title in serp.scopes.items() %}<option value="{{ key }}" {% if key == 'important' %}selected{% endif %}>{{ title }}{% if serp.preview %} — {{ serp.preview[key] }}{% endif %}</option>{% endfor %}</select></label>
+      <label>Не больше <input type="number" name="keys" value="{{ serp.keys_limit }}" min="1" max="500" style="width:80px"></label>
+      <label>Глубина <select name="depth">{% for d in (10, 20, 30, 50, 100) %}<option value="{{ d }}" {% if d == serp.depth %}selected{% endif %}>ТОП-{{ d }}</option>{% endfor %}</select></label>
+      {% if serp.google_region %}<label class="check"><input type="checkbox" name="google" value="1" checked> и Google</label>{% endif %}
+      <button type="submit" name="action" value="serp_top">Снять выдачу</button>
+    </form>
     <form method="post" action="/seo/action" class="inline-form"><input type="hidden" name="site" value="{{ f.counter_id }}">
       <button type="submit" name="action" value="serp_highlights" class="secondary">Подсветки Яндекса</button>
       <span class="small muted">для продвигаемых и ведущих ключей — слова для title, description и текста</span></form>

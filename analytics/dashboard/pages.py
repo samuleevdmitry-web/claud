@@ -1088,7 +1088,10 @@ def serp_block(conn: psycopg.Connection, settings: Settings, f: Filters, project
             "domains": serp.top_domains(conn, "yandex", 15) if primary else [],
             "requests": serp.requests_log(conn, 6), "kinds": serp.REQUEST_KINDS, "kind_names": serp.KIND_NAMES,
             "clusters": clusters, "keys_limit": settings.arsenkin_keys, "depth": settings.arsenkin_depth,
-            "schedule": settings.arsenkin_schedule,
+            "schedule": settings.arsenkin_schedule, "scopes": serp.SCOPES,
+            "google_region": settings.arsenkin_region_google,
+            "preview": {scope: len(serp.choose_keys(conn, q.host_for_site(conn, f.counter_id), settings.arsenkin_keys, scope))
+                        for scope in serp.SCOPES} if primary else {},
             "known": {seo_domain(c["site"]) for c in competitors.active(conn) if c["site"]}, "project": project}
 
 
@@ -1170,7 +1173,9 @@ def seo_action(conn: psycopg.Connection, settings: Settings, f: Filters, form: d
         return "run", 0, "report"
     if action in ("serp_top", "serp_highlights", "serp_clustering"):
         kind = action.removeprefix("serp_")
-        return ("serp_requested" if serp.request(conn, kind) else "serp_busy"), 0, "serp"
+        params = serp.top_params({k: first(k) for k in ("keys", "depth", "google", "scope")}, settings.arsenkin_keys,
+                                 settings.arsenkin_depth) if kind == "top" else None
+        return ("serp_requested" if serp.request(conn, kind, params) else "serp_busy"), 0, "serp"
     return "nothing", 0, ""
 
 

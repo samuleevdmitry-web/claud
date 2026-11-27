@@ -322,10 +322,13 @@ def test_serp_block_and_competitor_visibility(client, monkeypatch):
     text = client.get("/seo").text
     assert "Кто чаще всего в ТОП-10 Яндекса" in text and "tkani.ru" in text and "маркетплейс" in text
     assert "в «Конкурентах»" in text and "не построен" not in text
-    sent = client.post("/seo/action", data={"site": "42", "action": "serp_top"}, follow_redirects=False)
+    assert "Снять выдачу" in text and "только продвигаемые" in text
+    sent = client.post("/seo/action", data={"site": "42", "action": "serp_top", "scope": "important", "keys": "20",
+                                            "depth": "10"}, follow_redirects=False)
     assert sent.status_code == 303 and "msg=serp_requested" in sent.headers["location"]
     with db.connect(TEST_DATABASE_URL) as conn:
-        assert [r["kind"] for r in serp.pending(conn)] == ["top"]
+        (req,) = serp.pending(conn)
+        assert req["kind"] == "top" and req["params"] == {"keys": 20, "depth": 10, "google": False, "scope": "important"}
     comp = client.get("/competitors").text
     assert "В ТОП-10 Яндекса" in comp and "ТОП-3: 1" in comp
 

@@ -130,6 +130,9 @@ def test_serp_storage_visibility_and_requests():
         conn.execute("INSERT INTO semantic_keywords (norm, phrase, frequency) VALUES ('оксфорд 600d', 'оксфорд 600d', 900), "
                      "('ткань пвх', 'ткань пвх', 100), ('флис', 'флис', 50)")
         assert serp.choose_keys(conn, host, 2) == ["Ткань ПВХ", "оксфорд 600d"]  # сначала продвигаемые
+        assert serp.choose_keys(conn, host, 50, "focus") == ["Ткань ПВХ"]
+        assert serp.top_params({"keys": "900", "depth": "30", "google": "", "scope": "focus"}, 50, 20) == \
+            {"keys": 50, "depth": 30, "google": False, "scope": "focus"}  # 900 — больше 500, берётся по умолчанию
         engines = serp.engines_of(213, 1011969)
         before = {("оксфорд 600d", 1): ["https://tkani.ru/c", "https://x.ru/", "https://oldos.ru/catalog/oxford/"],
                   ("ткань пвх", 1): ["https://tkani.ru/x"], ("оксфорд 600d", 11): ["https://oldos.ru/catalog/oxford/"],
@@ -151,6 +154,13 @@ def test_serp_storage_visibility_and_requests():
         assert serp.top10_count(conn, "oldos.ru", "yandex", date(2026, 10, 1), date(2026, 12, 31), 3) == 1
         # по ключу «оксфорд»: 16.11 — 3-е место, 23.11 — 2-е
         assert serp.positions_between(conn, "oldos.ru", "оксфорд 600d", date(2026, 11, 1), date(2026, 11, 30)) == 2.5
+        # кнопка «Снять выдачу»: только продвигаемые, без Google
+        assert serp.request(conn, "top", {"keys": 10, "depth": 10, "google": False, "scope": "focus"})
+        top_api = FakeApi({"result": {"result": {"collect": [[["https://oldos.ru/pvh/"]]]}}})
+        serp.process(conn, client(top_api), host, 50, 20, 213, 1011969, date(2026, 11, 25), log=lambda _: None)
+        sent = top_api.calls[0][1]["data"]
+        assert sent["queries"] == ["Ткань ПВХ"] and sent["se"] == [{"type": 1, "region": 213}] and sent["depth"] == 10
+        assert "только продвигаемые" in serp.requests_log(conn)[0]["result"]
         # кнопки: подсветки и кластеризация; ошибка одной задачи не мешает другой
         assert serp.request(conn, "highlights") and not serp.request(conn, "highlights")
         assert serp.request(conn, "clustering")

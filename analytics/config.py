@@ -36,7 +36,7 @@ class Settings:
     arsenkin_depth: int = 20         # глубина выдачи: 10, 20, 30, 50, 100
     arsenkin_region_yandex: int = 213        # регион Яндекса (213 — Москва)
     arsenkin_region_google: int = 1011969    # регион Google (1011969 — Москва); 0 — Google не снимать
-    arsenkin_schedule: str = "monthly"       # monthly — сборщик снимает выдачу 3-го числа; off — только кнопки и выгрузки
+    arsenkin_schedule: str = "manual"        # manual — выдача только по кнопке; monthly — ещё и сборщиком 3-го числа
 
 
 def _list(name: str) -> tuple[str, ...]:
@@ -70,8 +70,8 @@ def load_settings() -> Settings:
         arsenkin_depth=_int("ARSENKIN_DEPTH", 20),
         arsenkin_region_yandex=_int("ARSENKIN_REGION_YANDEX", 213),
         arsenkin_region_google=_int("ARSENKIN_REGION_GOOGLE", 1011969),
-        arsenkin_schedule="off" if os.environ.get("ARSENKIN_SCHEDULE", "").strip().lower() in ("off", "0", "no", "нет")
-        else "monthly",
+        arsenkin_schedule="monthly" if os.environ.get("ARSENKIN_SCHEDULE", "").strip().lower() in ("monthly", "month", "3")
+        else "manual",
     )
 
 

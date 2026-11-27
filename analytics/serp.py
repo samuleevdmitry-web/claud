@@ -12,6 +12,7 @@ ARSENKIN_KEYS (каждый ключ — платный запрос). Из ТО
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from collections.abc import Callable
 from datetime import date
@@ -48,9 +49,13 @@ def kind_of(d: str) -> str:
 KIND_NAMES = {"marketplace": "маркетплейс", "board": "площадка-каталог", "site": "сайт"}
 
 
-def choose_keys(conn: psycopg.Connection, host_id: str | None, limit: int) -> list[str]:
+SCOPES = {"focus": "только продвигаемые", "important": "продвигаемые и ведущие",
+          "all": "продвигаемые, ведущие и частотные из семантики"}
+
+
+def choose_keys(conn: psycopg.Connection, host_id: str | None, limit: int, scope: str = "all") -> list[str]:
     """Ключи для съёма выдачи: продвигаемые → ведущие из последнего отчёта ассистента → семантика по частотности →
-    запросы Вебмастера по показам. Без повторов, не больше limit."""
+    запросы Вебмастера по показам. Без повторов, не больше limit. scope — до какого шага брать (SCOPES)."""
     out: dict[str, str] = {}
 
     def take(rows):
@@ -64,7 +69,10 @@ def choose_keys(conn: psycopg.Connection, host_id: str | None, limit: int) -> li
                           (host_id,)).fetchall())
         row = conn.execute("SELECT summary FROM seo_reports WHERE host_id = %s ORDER BY created_at DESC LIMIT 1",
                            (host_id,)).fetchone()
-        take([(h,) for h in ((row[0] or {}).get("heads") or [])] if row else [])
+        if scope != "focus":
+            take([(h,) for h in ((row[0] or {}).get("heads") or [])] if row else [])
+    if scope != "all":
+        return list(out.values())
     take(conn.execute("SELECT phrase FROM semantic_keywords ORDER BY frequency DESC NULLS LAST, phrase LIMIT %s",
                       (limit,)).fetchall())
     if host_id:
@@ -145,13 +153,27 @@ def run_clustering(conn: psycopg.Connection, client: ArsenkinClient, region: int
 REQUEST_KINDS = {"top": "выдача сейчас", "highlights": "подсветки", "clustering": "кластеризация семантики"}
 
 
-def request(conn: psycopg.Connection, kind: str) -> bool:
+def request(conn: psycopg.Connection, kind: str, params: dict | None = None) -> bool:
     if kind not in REQUEST_KINDS:
         return False
     if conn.execute("SELECT 1 FROM arsenkin_requests WHERE kind = %s AND done_at IS NULL", (kind,)).fetchone():
         return False  # уже ждёт выполнения
-    conn.execute("INSERT INTO arsenkin_requests (kind) VALUES (%s)", (kind,))
+    conn.execute("INSERT INTO arsenkin_requests (kind, params) VALUES (%s, %s)",
+                 (kind, json.dumps(params or {}, ensure_ascii=False)))
     return True
+
+
+def top_params(form: dict, keys_limit: int, depth: int) -> dict:
+    """Параметры кнопки «Снять выдачу»: ключей 1–500, глубина 10–100, Google — да/нет, какие ключи."""
+    def num(name, default, allowed=None, low=1, high=500):
+        try:
+            v = int(form.get(name) or default)
+        except ValueError:
+            v = default
+        return v if (allowed and v in allowed) or (not allowed and low <= v <= high) else default
+    scope = form.get("scope") if form.get("scope") in SCOPES else "all"
+    return {"keys": num("keys", keys_limit), "depth": num("depth", depth, allowed=(10, 20, 30, 50, 100)),
+            "google": form.get("google") in ("1", "on", "yes"), "scope": scope}
 
 
 def pending(conn: psycopg.Connection) -> list[dict]:
@@ -170,9 +192,14 @@ def process(conn: psycopg.Connection, client: ArsenkinClient, host_id: str | Non
         conn.execute("UPDATE arsenkin_requests SET started_at = now() WHERE request_id = %s", (r["request_id"],))
         try:
             if r["kind"] == "top":
-                n = run_top(conn, client, choose_keys(conn, host_id, keys_limit), engines_of(region_yandex, region_google),
-                            depth, today, log)
-                result = f"снято позиций выдачи: {n}"
+                prm = r.get("params") or {}
+                keys = choose_keys(conn, host_id, prm.get("keys") or keys_limit, prm.get("scope") or "all")
+                google = region_google if prm.get("google", True) else 0
+                if not keys:
+                    raise ArsenkinError("нет ключей: добавьте продвигаемые в «Ассистенте SEO» или расширьте выбор")
+                n = run_top(conn, client, keys, engines_of(region_yandex, google), prm.get("depth") or depth, today, log)
+                result = (f"ключей {len(keys)} ({SCOPES.get(prm.get('scope') or 'all')}), "
+                          f"{'Яндекс и Google' if google else 'Яндекс'}, ТОП-{prm.get('depth') or depth}: позиций {n}")
             elif r["kind"] == "highlights":
                 keys = important_keys(conn, host_id)
                 n = run_highlights(conn, client, keys, region_yandex, today) if keys else 0

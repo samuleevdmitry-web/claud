@@ -384,7 +384,7 @@ CONFIGURED = {
     "semantics": lambda s: bool(s.semantics_url),
     "unisender": lambda s: bool(s.unisender_api_key),
     "competitors": lambda s: True,  # список конкурентов — на странице «Конкуренты»; пустой — проверка ничего не делает
-    "arsenkin": lambda s: bool(s.arsenkin_token) and s.arsenkin_schedule != "off",
+    "arsenkin": lambda s: bool(s.arsenkin_token) and s.arsenkin_schedule == "monthly",  # иначе — по кнопке
 }
 
 
