@@ -1088,6 +1088,7 @@ def serp_block(conn: psycopg.Connection, settings: Settings, f: Filters, project
             "domains": serp.top_domains(conn, "yandex", 15) if primary else [],
             "requests": serp.requests_log(conn, 6), "kinds": serp.REQUEST_KINDS, "kind_names": serp.KIND_NAMES,
             "clusters": clusters, "keys_limit": settings.arsenkin_keys, "depth": settings.arsenkin_depth,
+            "schedule": settings.arsenkin_schedule,
             "known": {seo_domain(c["site"]) for c in competitors.active(conn) if c["site"]}, "project": project}
 
 

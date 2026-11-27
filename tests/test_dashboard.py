@@ -317,7 +317,7 @@ def test_serp_block_and_competitor_visibility(client, monkeypatch):
         serp.save_top(conn, {("оксфорд", 1): ["https://tkani.ru/a", "https://example.ru/b", "https://ozon.ru/c"]},
                       [(1, 213)], 20, date(2026, 11, 23))
     text = client.get("/seo").text
-    assert "Arsenkin не подключён" in text
+    assert "API не подключён" in text
     monkeypatch.setenv("ARSENKIN_TOKEN", "t")
     text = client.get("/seo").text
     assert "Кто чаще всего в ТОП-10 Яндекса" in text and "tkani.ru" in text and "маркетплейс" in text

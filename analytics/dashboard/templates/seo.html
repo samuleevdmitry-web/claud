@@ -176,22 +176,26 @@
 <h2 id="serp">Выдача Яндекса и Google <span class="h2-note">Arsenkin Tools: точное место сайта на дату и кто стоит в ТОПе</span></h2>
 {% guard "Выдача (Arsenkin)" %}
 <div class="card table-card">
-  {% if not serp or not serp.configured %}
-  <p class="muted">Arsenkin не подключён: добавьте строку ARSENKIN_TOKEN=… в .env (токен — в профиле arsenkin.ru, раздел API) и
-    перезапустите сборщик. Тогда раз в неделю он будет снимать ТОП выдачи по продвигаемым, ведущим и самым частотным ключам.</p>
+  {% if not serp %}
+  <p class="muted">Блок не построен.</p>
   {% elif not serp.primary %}
   <p class="muted">Выдача снимается для основного сайта — переключитесь на него вверху страницы.</p>
   {% else %}
   {% if serp.status %}
   <table>
     <thead><tr><th>Поисковик</th><th>Съём</th><th class="num">Ключей</th><th class="num">ТОП-3</th><th class="num">ТОП-10</th>
-      <th class="num">11–{{ serp.depth }}</th><th class="num">Нет в ТОП-{{ serp.depth }}</th></tr></thead>
+      <th class="num">Ниже 10</th><th class="num">Нет в выдаче</th></tr></thead>
     <tbody>{% for engine, x in serp.status.items() %}
       <tr><td>{{ 'Яндекс' if engine == 'yandex' else 'Google' }}</td><td>{{ x.date.strftime('%d.%m.%Y') }}</td><td class="num">{{ x.checked|int }}</td>
         <td class="num">{{ x.top3|int }}</td><td class="num">{{ x.top10|int }}</td><td class="num">{{ x.deeper|int }}</td><td class="num">{{ x.absent|int }}</td></tr>
     {% endfor %}</tbody>
   </table>
-  {% else %}<p class="muted">Съёмов ещё не было: первый — в ближайший понедельник или по кнопке ниже.</p>{% endif %}
+  {% else %}<p class="muted">Съёмов ещё не было.</p>{% endif %}
+  <p class="note">Два способа: {% if serp.configured %}{% if serp.schedule == 'off' %}автосъём выключен (ARSENKIN_SCHEDULE=off) — запускайте кнопками ниже{% else %}сборщик снимает выдачу по API 3-го числа каждого месяца
+    (до {{ serp.keys_limit }} ключей, ТОП-{{ serp.depth }}), а кнопки ниже — когда нужно сейчас{% endif %}{% else %}API не подключён (нет ARSENKIN_TOKEN в .env){% endif %};
+    или запускайте проверки сами в интерфейсе Arsenkin и кладите выгрузки (Excel или CSV) в папку <code>imports/arsenkin</code> — сборщик
+    загрузит их в течение 15 минут: позиции сайта, ТОП выдачи, история позиций по датам. Что узнано в файле — на странице «Данные».</p>
+  {% if serp.configured %}
   <div class="rec-forms">
     <form method="post" action="/seo/action" class="inline-form"><input type="hidden" name="site" value="{{ f.counter_id }}">
       <button type="submit" name="action" value="serp_top" class="secondary">Снять выдачу сейчас</button>
@@ -203,6 +207,7 @@
       <button type="submit" name="action" value="serp_clustering" class="secondary">Кластеризовать семантику</button>
       <span class="small muted">по выдаче, до 500 частотных фраз: одна страница на группу{% if serp.clusters %} · последняя {{ serp.clusters[0]|local }}: {{ serp.clusters[2] }} групп из {{ serp.clusters[1] }} фраз{% endif %}</span></form>
   </div>
+  {% endif %}
   {% if serp.requests %}
   <details class="list"><summary>Запросы к Arsenkin — {{ serp.requests|length }}</summary>
     <ul>{% for r in serp.requests %}<li>{{ r.created_at|local }} — {{ serp.kinds.get(r.kind, r.kind) }}:

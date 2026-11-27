@@ -160,3 +160,63 @@ def test_serp_storage_visibility_and_requests():
         assert log["highlights"]["result"] == "подсветки по 1 ключам" and log["clustering"]["error"]
         assert serp.latest(conn, "oldos.ru")["ткань пвх"]["highlights"]["words"] == ["пвх"]
         assert serp.pending(conn) == []
+
+
+def _xlsx(path, rows, title="Лист1"):
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = title
+    for r in rows:
+        ws.append(r)
+    wb.save(path)
+
+
+def test_arsenkin_exports_are_recognised(tmp_path):
+    from analytics.sources import serp_files
+
+    _xlsx(tmp_path / "positions_2026-12-03.xlsx", [
+        ["Проверка позиций oldos.ru"],
+        ["Запрос", "Поисковая система", "Позиция", "Релевантный URL"],
+        ["оксфорд 600d", "Яндекс", 4, "https://oldos.ru/catalog/oxford/"],
+        ["оксфорд 600d", "Google", 7, "https://oldos.ru/catalog/oxford/"],
+        ["ткань пвх", "Яндекс", "-", ""],
+    ])
+    f = serp_files.parse(tmp_path / "positions_2026-12-03.xlsx", date(2026, 12, 5))
+    assert f.kind == "positions" and {r.day for r in f.rows} == {date(2026, 12, 3)}
+    assert [(r.engine, r.query, r.position) for r in f.rows] == [
+        ("yandex", "оксфорд 600d", 4), ("google", "оксфорд 600d", 7), ("yandex", "ткань пвх", None)]
+    _xlsx(tmp_path / "top google.xlsx", [["Ключевая фраза", "Позиция", "URL"],
+                                          ["тарпаулин", 1, "https://ozon.ru/a"], ["тарпаулин", 2, "https://oldos.ru/t"]])
+    top = serp_files.parse(tmp_path / "top google.xlsx", date(2026, 12, 5))
+    assert top.kind == "top" and {r.engine for r in top.rows} == {"google"} and top.rows[0].day == date(2026, 12, 5)
+    _xlsx(tmp_path / "history.xlsx", [["Фраза", "01.12.2026", "03.12.2026"], ["флис", 12, 9]])
+    hist = serp_files.parse(tmp_path / "history.xlsx", date(2026, 12, 5))
+    assert hist.kind == "history" and [(r.day, r.position) for r in hist.rows] == [(date(2026, 12, 1), 12),
+                                                                                    (date(2026, 12, 3), 9)]
+    _xlsx(tmp_path / "other.xlsx", [["Что-то", "Ещё"], ["1", "2"]])
+    assert serp_files.parse(tmp_path / "other.xlsx", date(2026, 12, 5)) is None
+
+
+@needs_db
+def test_arsenkin_exports_are_imported(tmp_path):
+    folder = tmp_path / "arsenkin"
+    folder.mkdir()
+    _xlsx(folder / "positions_2026-12-03.xlsx", [["Запрос", "ПС", "Позиция", "URL"],
+                                                  ["оксфорд 600d", "Яндекс", 4, "https://oldos.ru/catalog/oxford/"],
+                                                  ["ткань пвх", "Яндекс", "нет", ""]])
+    _xlsx(folder / "history.xlsx", [["Запрос", "01.11.2026", "01.12.2026"], ["флис", 30, 12]])
+    _xlsx(folder / "other.xlsx", [["Что-то", "Ещё"]])
+    with db.connect(TEST_DATABASE_URL) as conn:
+        conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+        db.apply_schema(conn)
+        assert serp.import_folder(conn, folder, "oldos.ru", 213, 0, date(2026, 12, 5), log=lambda _: None) == 2
+        assert serp.import_folder(conn, folder, "oldos.ru", 213, 0, date(2026, 12, 5), log=lambda _: None) == 0
+        latest = serp.latest(conn, "oldos.ru")
+        assert latest["оксфорд 600d"]["yandex"]["position"] == 4 and latest["ткань пвх"]["yandex"]["position"] is None
+        assert latest["флис"]["yandex"]["position"] == 12 and latest["флис"]["yandex"]["date"] == date(2026, 12, 1)
+        assert serp.positions_between(conn, "oldos.ru", "флис", date(2026, 11, 1), date(2026, 12, 31)) == 21
+        files = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT file_name, kind, message FROM crm_imports").fetchall()}
+        assert files["arsenkin/positions_2026-12-03.xlsx"][0] == "serp" and "позиции сайта" in files["arsenkin/positions_2026-12-03.xlsx"][1]
+        assert files["arsenkin/other.xlsx"][0] == "unknown" and "не узнан" in files["arsenkin/other.xlsx"][1]

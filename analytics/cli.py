@@ -32,14 +32,14 @@ from analytics.sync import import_crm_folder, sync_metrika, sync_rabbit, sync_un
 
 # Сколько последних дней перезагружать при плановом сборе: неделя и запас. Вебмастер отдаёт данные с задержкой
 # в несколько дней и уточняет их, поэтому у него окно больше.
-DEFAULT_DAYS = {"metrika": 14, "maps": 14, "webmaster": 30, "wordstat": 7, "rabbit": 14, "semantics": 7, "unisender": 14, "competitors": 1, "arsenkin": 7}
+DEFAULT_DAYS = {"metrika": 14, "maps": 14, "webmaster": 30, "wordstat": 7, "rabbit": 14, "semantics": 7, "unisender": 14, "competitors": 1, "arsenkin": 31}
 SOURCE_ERRORS = (MetrikaError, WebmasterError, WordstatError, RabbitError, SemanticsError, UnisenderError)
 WORDSTAT_SINCE = date(2023, 1, 1)  # три полных года — чтобы видеть сезонность
 # Метрика, Карты, Вебмастер и RabbitSeo — раз в неделю, в понедельник: прошедшая неделя закрыта целиком.
 # Аналитика запросов Вебмастера хранит 14 дней, так что пропустить можно не больше одного понедельника.
-WEEKLY_ON = {"metrika": 0, "maps": 0, "webmaster": 0, "rabbit": 0, "semantics": 0, "unisender": 0, "arsenkin": 0}
+WEEKLY_ON = {"metrika": 0, "maps": 0, "webmaster": 0, "rabbit": 0, "semantics": 0, "unisender": 0}
 # Вордстат обновляет данные раз в месяц: загружаем 5-го числа.
-MONTHLY_ON = {"wordstat": 5}
+MONTHLY_ON = {"wordstat": 5, "arsenkin": 3}  # выдача Arsenkin — 3-го числа (платно)
 # Отчёт за прошлый месяц — 6-го: Метрика закрыла месяц, Вордстат загружен накануне, Вебмастер догнал задержку.
 REPORT_DAY = 6
 
@@ -384,7 +384,7 @@ CONFIGURED = {
     "semantics": lambda s: bool(s.semantics_url),
     "unisender": lambda s: bool(s.unisender_api_key),
     "competitors": lambda s: True,  # список конкурентов — на странице «Конкуренты»; пустой — проверка ничего не делает
-    "arsenkin": lambda s: bool(s.arsenkin_token),
+    "arsenkin": lambda s: bool(s.arsenkin_token) and s.arsenkin_schedule != "off",
 }
 
 
@@ -463,6 +463,11 @@ def import_crm(settings: Settings, today: date) -> list:
     with db.connect(settings.database_url) as conn:
         db.apply_schema(conn)
         parsed = import_crm_folder(conn, Path(settings.imports_dir), keep_contacts=settings.email_lists)
+        # выгрузки Arsenkin, снятые вручную в его интерфейсе, — в imports/arsenkin
+        host = _primary_host(conn, settings)
+        if host:
+            serp.import_folder(conn, Path(settings.imports_dir) / "arsenkin", seo.project_of(host),
+                               settings.arsenkin_region_yandex, settings.arsenkin_region_google, today)
     current = today.replace(day=1)
     for month in sorted({p.month for p in parsed if getattr(p, "month", None) and p.month < current}):
         reports = Path(settings.reports_dir)
@@ -495,7 +500,8 @@ def cmd_schedule(settings: Settings, check_every: int = 15 * 60) -> None:
     Проверка по журналу sync_runs, а не по таймеру: ноутбук может спать, и после пробуждения
     пропущенный сбор запустится при первой же проверке.
     """
-    print(f"Сбор по расписанию (по понедельникам, Вордстат — {MONTHLY_ON['wordstat']}-го, отчёт — {REPORT_DAY}-го): "
+    print(f"Сбор по расписанию (по понедельникам, Вордстат — {MONTHLY_ON['wordstat']}-го, выдача Arsenkin — "
+          f"{MONTHLY_ON['arsenkin']}-го, отчёт — {REPORT_DAY}-го): "
           f"проверка каждые {check_every // 60} мин")
     counters_at = None
     while True:

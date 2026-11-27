@@ -1,6 +1,7 @@
 """Выдача Яндекса и Google по ключам (Arsenkin Tools): что снимать, как хранить и что из этого следует.
 
-Раз в неделю сборщик снимает ТОП выдачи по ключам, которые важны: продвигаемые (раздел «Ассистент SEO»), ведущие
+3-го числа каждого месяца сборщик снимает ТОП выдачи по ключам, которые важны (или выгрузки из интерфейса Arsenkin
+кладутся в imports/arsenkin — import_folder): продвигаемые (раздел «Ассистент SEO»), ведущие
 запросы рынка из последнего отчёта ассистента, затем самые частотные из таблицы семантики — всего не больше
 ARSENKIN_KEYS (каждый ключ — платный запрос). Из ТОПа видно место своего сайта (точное, на дату и регион, в отличие от
 средней позиции Вебмастера), кто стоит выше, сколько в ТОПе маркетплейсов и конкурентов из раздела «Конкуренты».
@@ -24,7 +25,6 @@ from analytics.sources.arsenkin import (
     ArsenkinClient,
     ArsenkinError,
     domain,
-    position_of,
 )
 from analytics.sources.semantics import normalize
 
@@ -224,13 +224,14 @@ def latest(conn: psycopg.Connection, project: str) -> dict[str, dict]:
         for norm, pos, url in conn.execute("SELECT norm, position, url FROM serp_results WHERE engine = %s AND "
                                            "checked_on = %s ORDER BY norm, position", (engine, day)).fetchall():
             urls[engine, day, norm].append((pos, url))
+    own = domain(project)
     for c in checked:
-        ranked = [u for _, u in urls.get((c["engine"], c["checked_on"], c["norm"]), [])]
-        pos, url = position_of(ranked, project)
+        ranked = urls.get((c["engine"], c["checked_on"], c["norm"]), [])  # (позиция, адрес) — как сохранены
+        pos, url = next(((p, u) for p, u in ranked if domain(u) == own or domain(u).endswith("." + own)), (None, None))
         out[c["norm"]][c["engine"]] = {"position": pos, "url": url, "date": c["checked_on"], "depth": c["depth"],
                                        "region": c["region"],
-                                       "top": [{"position": i, "url": u, "domain": domain(u), "kind": kind_of(domain(u))}
-                                               for i, u in enumerate(ranked[:10], 1)]}
+                                       "top": [{"position": p, "url": u, "domain": domain(u), "kind": kind_of(domain(u))}
+                                               for p, u in ranked if p <= 10]}
     for norm, words, day in conn.execute("SELECT DISTINCT ON (norm) norm, words, checked_on FROM serp_highlights "
                                          "ORDER BY norm, checked_on DESC").fetchall():
         out[norm]["highlights"] = {"words": words, "date": day}
@@ -336,3 +337,88 @@ def positions_between(conn: psycopg.Connection, project: str, norm: str, d1: dat
     values = [float(pos if pos else depth + 1) for _, depth, pos in rows]
     return sum(values) / len(values) if values else None
 
+
+# ----- выгрузки из интерфейса Arsenkin (папка imports/arsenkin) -----
+
+SERP_FILES_VERSION = 1
+SERP_FILE_KINDS = {"positions": "позиции сайта", "top": "ТОП выдачи", "history": "история позиций по датам"}
+
+
+def save_file_rows(conn: psycopg.Connection, parsed, project: str, region_yandex: int, region_google: int) -> int:
+    """Строки выгрузки → те же таблицы, что и съём по API. У позиций своего сайта без адреса — адрес главной, чтобы
+    место находилось по домену."""
+    regions = {"yandex": region_yandex, "google": region_google or 0}
+    checked: dict[tuple, tuple] = {}
+    results: dict[tuple, list[tuple[int, str]]] = {}
+    for r in parsed.rows:
+        region = r.region or regions[r.engine]
+        k = (r.engine, region, r.day, normalize(r.query))
+        checked[k] = (*k, r.query, parsed.depth)
+        if r.position:
+            url = r.url or f"https://{project}/"
+            results.setdefault(k, []).append((r.position, url))
+    with conn.transaction():
+        for engine, region, day, norm, *_ in checked.values():
+            conn.execute("DELETE FROM serp_results WHERE engine = %s AND region = %s AND checked_on = %s AND norm = %s",
+                         (engine, region, day, norm))
+        conn.cursor().executemany("""
+            INSERT INTO serp_checked (engine, region, checked_on, norm, query, depth) VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT (engine, region, checked_on, norm) DO UPDATE SET depth = EXCLUDED.depth, query = EXCLUDED.query
+        """, list(checked.values()))
+        rows = []
+        for (engine, region, day, norm), items in results.items():
+            query = checked[engine, region, day, norm][4]
+            for pos, url in {p: u for p, u in sorted(items)}.items():  # одна строка на позицию
+                rows.append((engine, region, day, norm, query, pos, url[:1000], domain(url), parsed.depth))
+        conn.cursor().executemany("""
+            INSERT INTO serp_results (engine, region, checked_on, norm, query, position, url, domain, depth)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """, rows)
+    return len(checked)
+
+
+def import_folder(conn: psycopg.Connection, folder, project: str, region_yandex: int, region_google: int, today: date,
+                  log: Callable[[str], None] = print) -> int:
+    """Новые выгрузки Arsenkin из imports/arsenkin: раз разобранный файл повторно не читается (как выгрузки CRM)."""
+    from pathlib import Path
+
+    from analytics.sources import excel, serp_files
+    from analytics.sources.crm_files import sha256
+
+    folder = Path(folder)
+    if not folder.is_dir():
+        return 0
+    known = {sha for (sha,) in conn.execute("SELECT sha256 FROM crm_imports WHERE kind IN ('serp', 'unknown') "
+                                            "AND parser_version >= %s", (SERP_FILES_VERSION,)).fetchall()}
+    loaded = 0
+    for path in sorted(x for x in folder.iterdir() if x.suffix.lower() in excel.EXTENSIONS):
+        sha = sha256(path)
+        if sha in known:
+            continue
+        try:
+            parsed = serp_files.parse(path, today)
+        except Exception as exc:  # noqa: BLE001 — битый файл не мешает остальным
+            parsed, error = None, f"не прочитан: {type(exc).__name__}: {str(exc)[:200]}"
+        else:
+            error = None if parsed else "не узнан: нужна колонка с запросом и колонка с позицией (или даты в заголовках)"
+        if parsed:
+            n = save_file_rows(conn, parsed, project, region_yandex, region_google)
+            days = sorted({r.day for r in parsed.rows})
+            engines = sorted({r.engine for r in parsed.rows})
+            message = (f"Arsenkin: {SERP_FILE_KINDS[parsed.kind]} — запросов {len({r.query for r in parsed.rows})}, "
+                       f"{', '.join('Яндекс' if e == 'yandex' else 'Google' for e in engines)}, "
+                       f"съём {days[0]:%d.%m.%Y}" + (f"–{days[-1]:%d.%m.%Y}" if len(days) > 1 else "")
+                       + "\n" + "\n".join(parsed.notes))
+            kind, month, rows = "serp", days[-1].replace(day=1), n
+        else:
+            message, kind, month, rows = f"Arsenkin: {error}", "unknown", today.replace(day=1), 0
+        conn.execute("""
+            INSERT INTO crm_imports (sha256, file_name, kind, month, rows_loaded, parser_version, message)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (sha256) DO UPDATE SET file_name = EXCLUDED.file_name, kind = EXCLUDED.kind, month = EXCLUDED.month,
+                rows_loaded = EXCLUDED.rows_loaded, parser_version = EXCLUDED.parser_version, message = EXCLUDED.message,
+                imported_at = now()
+        """, (sha, f"arsenkin/{path.name}", kind, month, rows, SERP_FILES_VERSION, message))
+        log(f"  {path.name}: {message.splitlines()[0]}")
+        loaded += bool(parsed)
+    return loaded
