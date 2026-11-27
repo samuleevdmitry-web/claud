@@ -524,6 +524,9 @@ def search_page(conn: psycopg.Connection, settings: Settings, f: Filters) -> dic
         "charts": {
             "search_shows": chart("bar", labels, [("Показы", [r.get("shows") for r in trend])], selected=month_short(f.month)),
             "search_clicks": chart("bar", labels, [("Клики", [r.get("clicks") for r in trend])], selected=month_short(f.month)),
+            **({"search_daily": chart("bar", [d["day"].strftime("%d.%m") for d in days],
+                                      [("Показы", [d["shows"] for d in days]), ("Клики", [d["clicks"] for d in days])])}
+               if (days := q.search_daily(conn, host_id, f.month)) else {}),
             **({"rabbit_daily": rabbit["chart"]} if rabbit else {}),
         },
     }
@@ -647,7 +650,14 @@ def maps_page(conn: psycopg.Connection, settings: Settings, f: Filters) -> dict:
                 ("Маршруты", [r.get("routes") for r in m_trend]),
                 ("Переходы на сайт", [r.get("site") for r in m_trend]),
             ], selected=month_short(f.month))
-        cards.append({"name": card["name"], "tiles": tiles, "chart": chart_id if chart_id in charts else None, "data": mm})
+        days = q.maps_daily(conn, card["counter_id"], f.audience, f.month)
+        daily_id = f"maps_daily_{card['counter_id']}"
+        if days:
+            charts[daily_id] = chart("bar", [d["day"].strftime("%d.%m") for d in days], [
+                ("Звонки", [d["calls"] for d in days]), ("Маршруты", [d["routes"] for d in days]),
+                ("Переходы на сайт", [d["site"] for d in days])])
+        cards.append({"name": card["name"], "tiles": tiles, "chart": chart_id if chart_id in charts else None,
+                      "daily": daily_id if daily_id in charts else None, "data": mm})
     findings = ins.maps_findings(cards, f.prev)
     return {"cards": cards, "charts": charts, "findings": findings, "summary": ins.summarize(findings)}
 

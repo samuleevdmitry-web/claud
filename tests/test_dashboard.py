@@ -334,6 +334,45 @@ def test_serp_block_and_competitor_visibility(client, monkeypatch):
 
 
 @needs_db
+def test_month_change_changes_maps_and_search_charts(client, monkeypatch):
+    """При смене месяца меняются графики по дням, а на графиках по месяцам выделяется выбранный месяц."""
+    import json
+    import re
+
+    sep, oct_ = date(2026, 9, 1), date(2026, 10, 1)
+    goals = [{"id": 11, "name": "Клик на позвонить - Олдос", "type": "action"},
+             {"id": 12, "name": "Построить маршрут - Олдос", "type": "action"}]
+    site = {("month", "total"): [(sep, [], [1000, 800, 2500, 20.0, 2.5, 150.0], {}), (oct_, [], [900, 700, 2200, 20.0, 2.5, 150.0], {})]}
+    card = {("month", "total"): [(sep, [], [300, 250, 400, 60.0, 1.2, 40.0], {11: (30, 30), 12: (10, 10)}),
+                                 (oct_, [], [200, 150, 300, 60.0, 1.2, 40.0], {11: (12, 12), 12: (40, 40)})],
+            ("day", "total"): [(d, [], [10, 8, 12, 60.0, 1.2, 40.0], {11: (1 if d.month == 9 else 3, 1), 12: (2, 2)})
+                               for d in (sep + timedelta(days=i) for i in range(61))]}
+    with db.connect(TEST_DATABASE_URL) as conn:
+        sync_metrika(conn, FakeMetrikaClient([], site), 42, frozenset(), "lastsign",
+                     since=sep, until=date(2026, 10, 31), today=date(2026, 11, 2), log=lambda _: None)
+        sync_metrika(conn, FakeMetrikaClient(goals, card, name="Олдос"), 777, frozenset(), "lastsign",
+                     since=sep, until=date(2026, 10, 31), today=date(2026, 11, 2), log=lambda _: None, kind="maps")
+        conn.execute("INSERT INTO webmaster_summary (host_id, snapshot_date) VALUES ('https:example.ru:443', '2026-11-01')")
+        conn.cursor().executemany("INSERT INTO webmaster_search_daily (host_id, date, shows, clicks) VALUES (%s, %s, %s, %s)",
+                                  [("https:example.ru:443", sep + timedelta(days=i), 100 + i, 5) for i in range(61)])
+    monkeypatch.setenv("METRIKA_MAPS_COUNTERS", "777")
+
+    def charts(path, month):
+        page = client.get(path, params={"month": month}).text
+        assert "не построен" not in page, path
+        return json.loads(re.search(r'<script id="chart-data" type="application/json">(.*?)</script>', page, re.S).group(1))
+
+    sep_maps, oct_maps = charts("/maps", "2026-09"), charts("/maps", "2026-10")
+    assert sep_maps["maps_777"]["selected"] == "сен 2026" and oct_maps["maps_777"]["selected"] == "окт 2026"
+    assert sep_maps["maps_daily_777"]["labels"][0] == "01.09" and oct_maps["maps_daily_777"]["labels"][0] == "01.10"
+    assert sep_maps["maps_daily_777"]["series"][0]["data"][0] == 1 and oct_maps["maps_daily_777"]["series"][0]["data"][0] == 3
+    sep_search, oct_search = charts("/search", "2026-09"), charts("/search", "2026-10")
+    assert len(sep_search["search_daily"]["labels"]) == 30 and len(oct_search["search_daily"]["labels"]) == 31
+    assert sep_search["search_daily"]["series"][0]["data"][0] == 100 and oct_search["search_daily"]["series"][0]["data"][0] == 130
+    assert 'class="loading-bar"' in client.get("/maps").text and "loading.js" in client.get("/maps").text
+
+
+@needs_db
 def test_monthly_report_file(client, tmp_path, monkeypatch):
     aug, sep = date(2026, 8, 1), date(2026, 9, 1)
     data = {("month", "total"): [(aug, [], [1000, 800, 2500, 20.0, 2.5, 150.0], {1: (10, 9)}),

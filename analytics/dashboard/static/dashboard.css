@@ -353,3 +353,24 @@ ul.feed li:first-child { border-top: 0; }
 
 .inline-form label.check { flex-direction: row; align-items: center; gap: 6px; }
 .inline-form select { font: inherit; font-size: 14px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; }
+
+/* ----- Индикатор загрузки ----- */
+.loading-bar {
+  position: fixed; top: 0; left: 0; right: 0; height: 3px; z-index: 100; pointer-events: none;
+  background: linear-gradient(90deg, transparent 0%, var(--series-1) 40%, var(--series-1) 60%, transparent 100%);
+  background-size: 40% 100%; background-repeat: no-repeat; opacity: 0; transition: opacity 0.15s;
+}
+body.is-loading .loading-bar { opacity: 1; animation: loading-slide 1.1s ease-in-out infinite; }
+body.is-loading { cursor: progress; }
+body.is-loading .main { opacity: 0.6; transition: opacity 0.3s 0.2s; }
+@keyframes loading-slide { from { background-position: -40% 0; } to { background-position: 140% 0; } }
+button.is-busy { cursor: progress; opacity: 0.85; }
+button.is-busy::before {
+  content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: -2px;
+  border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin 0.7s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  body.is-loading .loading-bar { animation: none; background-size: 100% 100%; }
+  button.is-busy::before { animation: none; }
+}

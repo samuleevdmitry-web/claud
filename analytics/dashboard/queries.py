@@ -259,6 +259,30 @@ def maps_trend(conn: psycopg.Connection, counter_id: int, audience: str) -> list
     """, (counter_id, audience))
 
 
+def maps_daily(conn: psycopg.Connection, counter_id: int, audience: str, month: date) -> list[dict]:
+    """Карточка по дням месяца: визиты, звонки, маршруты, переходы на сайт."""
+    return _all(conn, f"""
+        SELECT t.period_start AS day, t.visits AS card_visits,
+               coalesce(sum(a.reaches) FILTER (WHERE a.action = 'calls'), 0)  AS calls,
+               coalesce(sum(a.reaches) FILTER (WHERE a.action = 'routes'), 0) AS routes,
+               coalesce(sum(a.reaches) FILTER (WHERE a.action = 'site'), 0)   AS site
+        FROM metrika_traffic t
+        LEFT JOIN maps_actions a ON a.counter_id = t.counter_id AND a.audience = t.audience AND a.grain = t.grain
+                                AND a.period_start = t.period_start AND a.slice = t.slice AND a.dim_key = t.dim_key
+        WHERE t.counter_id = %s AND t.audience = %s AND t.grain = 'day' AND t.slice = 'total'
+          AND t.period_start >= {MONTH} AND t.period_start < ({MONTH} + interval '1 month')
+        GROUP BY t.period_start, t.visits ORDER BY t.period_start
+    """, (counter_id, audience, month, month))
+
+
+def search_daily(conn: psycopg.Connection, host_id: str, month: date) -> list[dict]:
+    """Показы и клики из поиска Яндекса по дням месяца (Вебмастер)."""
+    return _all(conn, f"""
+        SELECT date AS day, shows, clicks FROM webmaster_search_daily
+        WHERE host_id = %s AND date >= {MONTH} AND date < ({MONTH} + interval '1 month') ORDER BY date
+    """, (host_id, month, month))
+
+
 def sync_status(conn: psycopg.Connection) -> list[dict]:
     """Последний запуск каждого источника и последний успешный."""
     return _all(conn, """

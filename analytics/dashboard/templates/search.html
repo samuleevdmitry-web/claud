@@ -39,6 +39,7 @@
     {{ chart_block(charts, 'search_shows', 'Показы по месяцам') }}
     {{ chart_block(charts, 'search_clicks', 'Клики по месяцам') }}
   </section>
+  {{ chart_block(charts, 'search_daily', 'Показы и клики по дням, ' ~ (f.month|month|lower)) }}
   {% endguard %}
   {% if skipped %}<p class="note">Нет месяцев, за которые Вебмастер отдал данные не за все дни: {{ skipped|join(', ') }}.</p>{% endif %}
 
@@ -63,7 +64,7 @@
   {{ show_tiles(rabbit.tiles) }}
   {% endguard %}
   {% guard "Запросы в ТОП-3, ТОП-10 и найденные — по дням съёма" %}
-  {{ chart_block(charts, 'rabbit_daily', 'Запросы в ТОП-3, ТОП-10 и найденные — по дням съёма') }}
+  {{ chart_block(charts, 'rabbit_daily', 'Запросы в ТОП-3, ТОП-10 и найденные — по дням съёма (последние данные, не зависит от месяца)') }}
   {% endguard %}
   {% guard "Позиции RabbitSeo" %}
   <div class="grid-2">

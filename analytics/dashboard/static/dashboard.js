@@ -9,25 +9,37 @@
     const colors = [css("--series-1"), css("--series-2"), css("--series-3")];
     const isBar = spec.kind === "bar";
     const many = spec.series.length > 1;
-    const series = spec.series.map((s, i) => ({
-      name: s.name,
-      type: spec.kind,
-      data: s.data,
-      color: colors[i % colors.length],
-      barMaxWidth: 24,
-      itemStyle: isBar ? { borderRadius: [4, 4, 0, 0] } : undefined,
-      lineStyle: isBar ? undefined : { width: 2, cap: "round", join: "round" },
-      symbol: "circle",
-      symbolSize: 8,
-      showSymbol: false,
-      emphasis: { focus: "none" },
-      // выбранный месяц — тонкая вертикальная линия, не цвет
-      markLine: i === 0 && spec.selected ? {
-        silent: true, symbol: "none", label: { show: false },
-        lineStyle: { color: css("--axis"), width: 1, type: "solid" },
-        data: [{ xAxis: spec.selected }],
-      } : undefined,
-    }));
+    // выбранный месяц: на линии — крупная точка, у столбцов остальные месяцы бледнее; плюс подписанная линия
+    const sel = spec.selected ? spec.labels.indexOf(spec.selected) : -1;
+    const surface = css("--surface");
+    const series = spec.series.map((s, i) => {
+      const color = colors[i % colors.length];
+      const data = sel < 0 ? s.data : s.data.map((v, j) => {
+        if (isBar) return { value: v, itemStyle: { color, opacity: j === sel ? 1 : 0.45 } };
+        return j === sel && v != null
+          ? { value: v, symbolSize: 10, itemStyle: { color, borderColor: surface, borderWidth: 2 } }
+          : { value: v, symbolSize: 0 };
+      });
+      return {
+        name: s.name,
+        type: spec.kind,
+        data,
+        color,
+        barMaxWidth: 24,
+        itemStyle: isBar ? { borderRadius: [4, 4, 0, 0] } : undefined,
+        lineStyle: isBar ? undefined : { width: 2, cap: "round", join: "round" },
+        symbol: "circle",
+        symbolSize: 8,
+        showSymbol: sel >= 0 && !isBar,
+        emphasis: { focus: "none" },
+        markLine: i === 0 && sel >= 0 ? {
+          silent: true, symbol: "none",
+          label: { show: true, position: "insideEndTop", formatter: spec.selected, color: ink.secondary, fontSize: 11 },
+          lineStyle: { color: ink.muted, width: 1, type: "dashed" },
+          data: [{ xAxis: spec.selected }],
+        } : undefined,
+      };
+    });
     return {
       animation: false,
       grid: { left: 8, right: 16, top: many ? 32 : 12, bottom: 4, containLabel: true },
