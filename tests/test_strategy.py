@@ -29,7 +29,14 @@ def test_seed_edit_and_quarter_facts():
         conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
         db.apply_schema(conn)
         assert strategy.seed(conn, 2027) and not strategy.seed(conn, 2027)  # только один раз
+        # дополнение: цели по задачам WEEEK — в канал «Сайт и B2B-портал», тоже один раз
+        assert strategy.seed_addons(conn, 2027) == ["weeek_dev"] and strategy.seed_addons(conn, 2027) == []
         items = strategy.items(conn, 2027)
+        site = next(i for i in items if i["kind"] == "channel" and i["title"].startswith("Сайт и B2B-портал"))
+        dev_goals = [i["body"]["metric"] for i in items if i["kind"] == "metric" and i["parent_id"] == site["item_id"]
+                     and i["body"]["metric"].startswith("dev_")]
+        assert dev_goals == ["dev_done", "dev_bugs_done", "dev_lead_days", "dev_open_end"]
+        assert next(i for i in items if i["body"].get("metric") == "dev_lead_days")["body"]["direction"] == "down"
         kinds = {k: sum(1 for i in items if i["kind"] == k) for k in strategy.KINDS}
         assert kinds["goal"] >= 4 and kinds["channel"] >= 8 and kinds["kpi_block"] >= 4 and kinds["metric"] >= 15
         sales = next(i for i in items if i["kind"] == "channel" and i["title"].startswith("Продажи"))

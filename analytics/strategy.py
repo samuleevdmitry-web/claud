@@ -18,8 +18,8 @@ from datetime import date, timedelta
 
 import psycopg
 
-from analytics import serp
-from analytics.strategy_seed import SEED
+from analytics import dev, serp
+from analytics.strategy_seed import ADDONS, SEED
 
 KINDS = ("goal", "channel", "field", "metric", "kpi_block", "kpi_item")
 PERIODS = {"q1": "I квартал", "q2": "II квартал", "q3": "III квартал", "q4": "IV квартал", "year": "Год"}
@@ -150,6 +150,13 @@ METRICS: dict[str, Metric] = {
                                "Arsenkin: последний съём выдачи в квартале."),
     "serp_top10_google": Metric("Ключей в ТОП-10 Google", "ключей", "up", _serp("google", 10),
                                 "Arsenkin: последний съём выдачи в квартале."),
+    "dev_done": Metric("Задач по сайтам закрыто", "задач", "up", dev.metric("done"), "WEEEK: перешли в «Сделано»."),
+    "dev_bugs_done": Metric("Багов закрыто", "задач", "up", dev.metric("bugs_done"), "WEEEK: задачи из колонки «Баги»."),
+    "dev_created": Metric("Задач по сайтам поставлено", "задач", "up", dev.metric("created"), "WEEEK: созданы в квартале."),
+    "dev_lead_days": Metric("Срок задачи: от постановки до «Сделано»", "дней", "down", dev.metric("lead_days"),
+                            "WEEEK: в среднем по закрытым в квартале."),
+    "dev_open_end": Metric("Открытых задач на конец квартала", "задач", "down", dev.metric("open_end"),
+                           "WEEEK: не в «Сделано» на последний день квартала."),
     "ad": Metric("Визиты из рекламы", "визитов", "up", _metrika("visits", "source", "ad")),
     "ad_leads": Metric("Заявки из рекламы", "заявок", "up", _metrika("leads", "source", "ad")),
     "social": Metric("Визиты из соцсетей", "визитов", "up", _metrika("visits", "source", "social")),
@@ -292,18 +299,43 @@ def seed(conn: psycopg.Connection, year: int) -> bool:
             for title, value in ch.get("fields", []):
                 add(conn, year, "field", title, cid, {"value": value})
             for m in ch.get("metrics", []):
-                key = m.get("metric", "")
-                spec = METRICS.get(key)
-                add(conn, year, "metric", m.get("title") or (spec.title if spec else ""), cid, {
-                    "metric": key, "unit": m.get("unit") or (spec.unit if spec else ""),
-                    "direction": spec.direction if spec else "up", "note": m.get("note", ""),
-                    **{f"t_{q}": t for q, t in zip(QUARTERS, m.get("targets", ("", "", "", "")))}})
+                _add_metric(conn, year, cid, m)
         for period, blocks in data["kpi"].items():
             for title, weight, kpis in blocks:
                 bid = add(conn, year, "kpi_block", title, body={"period": period, "weight": weight})
                 for t, w, result, deadline in kpis:
                     add(conn, year, "kpi_item", t, bid, {"weight": w, "result": result, "deadline": deadline})
     return True
+
+
+def _add_metric(conn: psycopg.Connection, year: int, channel_id: int, m: dict) -> int:
+    key = m.get("metric", "")
+    spec = METRICS.get(key)
+    return add(conn, year, "metric", m.get("title") or (spec.title if spec else ""), channel_id, {
+        "metric": key, "unit": m.get("unit") or (spec.unit if spec else ""),
+        "direction": spec.direction if spec else "up", "note": m.get("note", ""),
+        **{f"t_{q}": t for q, t in zip(QUARTERS, m.get("targets", ("", "", "", "")))}})
+
+
+def seed_addons(conn: psycopg.Connection, year: int) -> list[str]:
+    """Дополнения к уже созданной стратегии (новые показатели в канал) — каждое один раз.
+
+    Канал ищется по началу названия; если владелец его удалил или переименовал — дополнение пропускается.
+    """
+    done = []
+    for name, channel, metrics in ADDONS.get(year, []):
+        with conn.transaction():
+            if conn.execute("INSERT INTO strategy_addons (year, addon) VALUES (%s, %s) ON CONFLICT DO NOTHING RETURNING 1",
+                            (year, name)).fetchone() is None:
+                continue
+            row = conn.execute("SELECT item_id FROM strategy_items WHERE year = %s AND kind = 'channel' "
+                               "AND deleted_at IS NULL AND title ILIKE %s ORDER BY position LIMIT 1",
+                               (year, channel + "%")).fetchone()
+            if row:
+                for m in metrics:
+                    _add_metric(conn, year, row[0], m)
+                done.append(name)
+    return done
 
 
 # ----- страница -----

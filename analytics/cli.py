@@ -13,7 +13,7 @@ from pathlib import Path
 
 import psycopg
 
-from analytics import competitors, db, seo, serp
+from analytics import competitors, db, dev, seo, serp
 from analytics.config import Settings, load_settings
 from analytics.schedule import HISTORY_START, RETRY_AFTER, TZ, due_sources, month_close_sources
 from analytics.sources.metrika import SLICES, MetrikaClient, MetrikaError, dimensions_for
@@ -25,6 +25,7 @@ from analytics.sources.unisender import UnisenderClient, UnisenderError
 from analytics.sources.semantics import download as semantics_download
 from analytics.sources import web
 from analytics.sources.arsenkin import ArsenkinClient
+from analytics.sources.weeek import WeeekClient, WeeekError
 from analytics.sources.webmaster import WebmasterClient, WebmasterError, parse_search_history
 from analytics.sources.wordstat import WordstatClient, WordstatError
 from analytics.trace import trace_client, trace_email
@@ -32,7 +33,7 @@ from analytics.sync import import_crm_folder, sync_metrika, sync_rabbit, sync_un
 
 # Сколько последних дней перезагружать при плановом сборе: неделя и запас. Вебмастер отдаёт данные с задержкой
 # в несколько дней и уточняет их, поэтому у него окно больше.
-DEFAULT_DAYS = {"metrika": 14, "maps": 14, "webmaster": 30, "wordstat": 7, "rabbit": 14, "semantics": 7, "unisender": 14, "competitors": 1, "arsenkin": 31}
+DEFAULT_DAYS = {"metrika": 14, "maps": 14, "webmaster": 30, "wordstat": 7, "rabbit": 14, "semantics": 7, "unisender": 14, "competitors": 1, "arsenkin": 31, "weeek": 1}
 SOURCE_ERRORS = (MetrikaError, WebmasterError, WordstatError, RabbitError, SemanticsError, UnisenderError)
 WORDSTAT_SINCE = date(2023, 1, 1)  # три полных года — чтобы видеть сезонность
 # Метрика, Карты, Вебмастер и RabbitSeo — раз в неделю, в понедельник: прошедшая неделя закрыта целиком.
@@ -366,13 +367,34 @@ def arsenkin_requests(settings: Settings, today: date) -> int:
                             today)
 
 
+def _sync_weeek(conn: psycopg.Connection, settings: Settings, since: date, until: date) -> int:
+    """Задачи доски WEEEK (проект и доска — WEEEK_PROJECT, WEEEK_BOARD): раз в день, история колонок — по снимкам."""
+    return dev.sync(conn, WeeekClient(settings.weeek_token), settings.weeek_project, settings.weeek_board, until)
+
+
+def weeek_requests(settings: Settings, today: date) -> None:
+    """Кнопка «Обновить сейчас» в разделе «Разработка»."""
+    with db.connect(settings.database_url) as conn:
+        if not dev.pending(conn):
+            return
+        if not settings.weeek_token:
+            dev.finish_requests(conn, None, "Не задан WEEEK_TOKEN в .env")
+            return
+        try:
+            n = _sync_weeek(conn, settings, today, today)
+        except WeeekError as exc:
+            dev.finish_requests(conn, None, str(exc))
+        else:
+            dev.finish_requests(conn, f"задач на доске: {n}", None)
+
+
 def _sync_unisender(conn: psycopg.Connection, settings: Settings, since: date, until: date) -> int:
     return sync_unisender(conn, UnisenderClient(settings.unisender_api_key), since, until, keep_emails=settings.email_lists)
 
 
 SYNCS = {"metrika": _sync_metrika, "maps": _sync_maps, "webmaster": _sync_webmaster, "wordstat": _sync_wordstat,
          "rabbit": _sync_rabbit, "semantics": _sync_semantics, "unisender": _sync_unisender,
-         "competitors": _sync_competitors, "arsenkin": _sync_arsenkin}
+         "competitors": _sync_competitors, "arsenkin": _sync_arsenkin, "weeek": _sync_weeek}
 
 # Что должно быть настроено, чтобы `sync` загружал источник; явный `sync-<источник>` объяснит, чего не хватает.
 CONFIGURED = {
@@ -385,6 +407,7 @@ CONFIGURED = {
     "unisender": lambda s: bool(s.unisender_api_key),
     "competitors": lambda s: True,  # список конкурентов — на странице «Конкуренты»; пустой — проверка ничего не делает
     "arsenkin": lambda s: bool(s.arsenkin_token) and s.arsenkin_schedule == "monthly",  # иначе — по кнопке
+    "weeek": lambda s: bool(s.weeek_token),
 }
 
 
@@ -500,8 +523,8 @@ def cmd_schedule(settings: Settings, check_every: int = 15 * 60) -> None:
     Проверка по журналу sync_runs, а не по таймеру: ноутбук может спать, и после пробуждения
     пропущенный сбор запустится при первой же проверке.
     """
-    print(f"Сбор по расписанию (по понедельникам, Вордстат — {MONTHLY_ON['wordstat']}-го, выдача Arsenkin — "
-          f"{MONTHLY_ON['arsenkin']}-го, отчёт — {REPORT_DAY}-го): "
+    print(f"Сбор по расписанию (по понедельникам, конкуренты и WEEEK — каждый день, "
+          f"Вордстат — {MONTHLY_ON['wordstat']}-го, выдача Arsenkin — {MONTHLY_ON['arsenkin']}-го, отчёт — {REPORT_DAY}-го): "
           f"проверка каждые {check_every // 60} мин")
     counters_at = None
     while True:
@@ -553,6 +576,10 @@ def cmd_schedule(settings: Settings, check_every: int = 15 * 60) -> None:
                     print(f"{datetime.now(TZ):%d.%m %H:%M} ошибка (догрузка отчётов): {exc}", file=sys.stderr)
             elif backfill_failed and not backfill and "metrika" in sources and "metrika" not in incomplete:
                 close_backfill(settings, now.date())
+            try:  # «Обновить сейчас» в разделе «Разработка»
+                weeek_requests(settings, now.date())
+            except Exception as exc:
+                print(f"{datetime.now(TZ):%d.%m %H:%M} ошибка (WEEEK): {exc}", file=sys.stderr)
             try:  # кнопки выдачи, подсветок и кластеризации на странице «Ассистент SEO»
                 arsenkin_requests(settings, now.date())
             except Exception as exc:
@@ -612,6 +639,7 @@ def main(argv: list[str] | None = None) -> int:
         ("sync-unisender", "загрузить рассылки UniSender, их статистику и базу (отпечатки почты и телефона)"),
         ("sync-competitors", "проверить конкурентов: страницы, sitemap, упоминания, спрос на бренд"),
         ("sync-arsenkin", "снять выдачу Яндекса и Google по важным ключам (Arsenkin Tools)"),
+        ("sync-weeek", "загрузить задачи доски WEEEK (раздел «Разработка»)"),
     ):
         p = sub.add_parser(name, help=help_)
         p.add_argument("--since", type=date.fromisoformat,

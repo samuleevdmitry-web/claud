@@ -37,6 +37,10 @@ class Settings:
     arsenkin_region_yandex: int = 213        # регион Яндекса (213 — Москва)
     arsenkin_region_google: int = 1011969    # регион Google (1011969 — Москва); 0 — Google не снимать
     arsenkin_schedule: str = "manual"        # manual — выдача только по кнопке; monthly — ещё и сборщиком 3-го числа
+    # WEEEK (app.weeek.net): задачи разработчика по сайтам — проект и доска.
+    weeek_token: str = ""
+    weeek_project: str = "Разработка"
+    weeek_board: str = "Олдос"
 
 
 def _list(name: str) -> tuple[str, ...]:
@@ -72,6 +76,9 @@ def load_settings() -> Settings:
         arsenkin_region_google=_int("ARSENKIN_REGION_GOOGLE", 1011969),
         arsenkin_schedule="monthly" if os.environ.get("ARSENKIN_SCHEDULE", "").strip().lower() in ("monthly", "month", "3")
         else "manual",
+        weeek_token=os.environ.get("WEEEK_TOKEN", "").strip(),
+        weeek_project=os.environ.get("WEEEK_PROJECT", "").strip() or "Разработка",
+        weeek_board=os.environ.get("WEEEK_BOARD", "").strip() or "Олдос",
     )
 
 

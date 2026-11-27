@@ -142,7 +142,7 @@ def test_every_section_renders(client):
         sync_metrika(conn, FakeMetrikaClient(goals, data, humans_share=0.8), 42, frozenset({1}), "lastsign",
                      since=aug, until=date(2026, 9, 30), today=date(2026, 10, 2), log=lambda _: None)
     for path in ("/", "/traffic", "/traffic?tab=geo", "/traffic?tab=time", "/traffic?tab=sources", "/leads",
-                 "/search", "/pf", "/recs", "/report", "/sales", "/email", "/keywords", "/seo", "/strategy", "/competitors",
+                 "/search", "/pf", "/recs", "/report", "/sales", "/email", "/keywords", "/seo", "/strategy", "/competitors", "/dev",
                  "/keywords/detail?k=ткань", "/demand", "/maps", "/status", "/traffic?tab=content",
                  "/traffic?tab=audience", "/traffic?tab=tech"):
         page = client.get(path, params={"month": "2026-09"})
@@ -370,6 +370,29 @@ def test_month_change_changes_maps_and_search_charts(client, monkeypatch):
     assert len(sep_search["search_daily"]["labels"]) == 30 and len(oct_search["search_daily"]["labels"]) == 31
     assert sep_search["search_daily"]["series"][0]["data"][0] == 100 and oct_search["search_daily"]["series"][0]["data"][0] == 130
     assert 'class="loading-bar"' in client.get("/maps").text and "loading.js" in client.get("/maps").text
+
+
+@needs_db
+def test_dev_page(client, monkeypatch):
+    from analytics import dev
+    from analytics.sources.weeek import WeeekClient
+    from tests.test_dev import FakeWeeek, task
+
+    sep = date(2026, 9, 1)
+    data = {("month", "total"): [(sep, [], [1000, 800, 2500, 20.0, 2.5, 150.0], {})]}
+    with db.connect(TEST_DATABASE_URL) as conn:
+        sync_metrika(conn, FakeMetrikaClient([], data), 42, frozenset(), "lastsign",
+                     since=sep, until=date(2026, 9, 30), today=date(2026, 10, 2), log=lambda _: None)
+    assert "WEEEK не подключён" in client.get("/dev").text
+    with db.connect(TEST_DATABASE_URL) as conn:
+        dev.sync(conn, WeeekClient("t", session=FakeWeeek([task(1, 2, due="2020-01-01"), task(2, 4), task(3, 5)])),
+                 "Разработка", "Олдос", date(2026, 11, 24), log=lambda _: None)
+    monkeypatch.setenv("WEEEK_TOKEN", "t")
+    text = client.get("/dev", params={"month": "2026-09"}).text
+    assert "Сейчас на доске" in text and "Баги" in text and "просрочена" in text and "не построен" not in text
+    sent = client.post("/dev/action", data={"site": "42", "action": "refresh"}, follow_redirects=False)
+    assert sent.status_code == 303 and "msg=requested" in sent.headers["location"]
+    assert "Обновление запрошено" in client.get(sent.headers["location"]).text
 
 
 @needs_db

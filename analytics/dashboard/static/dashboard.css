@@ -374,3 +374,15 @@ button.is-busy::before {
   body.is-loading .loading-bar { animation: none; background-size: 100% 100%; }
   button.is-busy::before { animation: none; }
 }
+
+/* Разработка: одинаковые колонки во всех таблицах задач */
+.dev-table { table-layout: fixed; width: 100%; }
+.dev-table td:first-child { overflow-wrap: anywhere; }
+.dev-table .w-date { width: 7.5rem; }
+.dev-table .w-days { width: 6.5rem; }
+.dev-table .w-due { width: 12rem; }
+@media (max-width: 640px) {
+  .dev-table .w-date { width: 5.5rem; }
+  .dev-table .w-days { width: 4.5rem; }
+  .dev-table .w-due { width: 7rem; }
+}

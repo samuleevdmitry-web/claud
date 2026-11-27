@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 import psycopg
 
-from analytics import competitors, seo, serp, strategy
+from analytics import competitors, dev, seo, serp, strategy
 from analytics import insights as ins
 from analytics.config import Settings
 from analytics.dashboard import queries as q
@@ -45,7 +45,7 @@ STREAM_NAMES = {"search": "статистика запросов", "query_analyt
 SOURCE_NAMES = {"metrika": "Метрика: сайты", "maps": "Метрика: Карты", "webmaster": "Вебмастер",
                 "wordstat": "Вордстат", "rabbit": "RabbitSeo", "report": "Отчёт за месяц",
                 "metrika_backfill": "Метрика: догрузка новых отчётов", "semantics": "Семантика",
-                "unisender": "UniSender", "competitors": "Конкуренты", "arsenkin": "Arsenkin: выдача"}
+                "unisender": "UniSender", "competitors": "Конкуренты", "arsenkin": "Arsenkin: выдача", "weeek": "WEEEK: задачи"}
 
 # Вкладки раздела «Трафик»: отчёты Метрики по группам, как в её интерфейсе.
 TRAFFIC_TABS = {
@@ -1213,6 +1213,7 @@ def strategy_page(conn: psycopg.Connection, settings: Settings, f: Filters, para
     params = params or {}
     year, years = _strategy_year(conn, params)
     strategy.seed(conn, year)
+    strategy.seed_addons(conn, year)
     all_items = strategy.items(conn, year)
     children: dict[int | None, list[dict]] = defaultdict(list)
     for it in all_items:
@@ -1360,6 +1361,41 @@ def competitors_action(conn: psycopg.Connection, settings: Settings, f: Filters,
         competitors.request_check(conn, cid)
         return "requested", 1, f"c-{cid}" if cid else "", {}
     return "nothing", 0, "", {}
+
+
+# ----- Разработка (WEEEK) -----
+
+DEV_MESSAGES = {"requested": "Обновление запрошено: сборщик заберёт задачи из WEEEK в течение 15 минут.",
+                "busy": "Обновление уже ждёт сборщика."}
+
+
+def dev_page(conn: psycopg.Connection, settings: Settings, f: Filters, params: dict | None = None) -> dict:
+    """Задачи разработчика по сайтам: сейчас по этапам, за выбранный месяц, динамика по месяцам."""
+    params = params or {}
+    st = dev.status(conn)
+    charts = {}
+    trend = safe("Динамика по месяцам", lambda: dev.trend(conn, f.month), []) if st else []
+    while len(trend) > 3 and not (trend[0]["created"] or trend[0]["done"] or trend[0]["open_end"]):
+        trend = trend[1:]  # месяцы до первой задачи на доске
+    if trend:
+        labels = [month_short(r["month"]) for r in trend]
+        charts["dev_trend"] = chart("bar", labels, [("Поставлено", [r["created"] for r in trend]),
+                                                    ("Закрыто", [r["done"] for r in trend])], selected=month_short(f.month))
+        charts["dev_open"] = chart("line", labels, [("Открыто на конец месяца", [r["open_end"] for r in trend])],
+                                   selected=month_short(f.month))
+    message = DEV_MESSAGES.get(params.get("msg") or "", "")
+    return {"configured": bool(settings.weeek_token), "status": st, "project": settings.weeek_project,
+            "board": settings.weeek_board, "stages": dev.STAGES, "open_stages": dev.OPEN_STAGES,
+            "now": safe("Сейчас на доске", lambda: dev.board_now(conn, f.today), None) if st else None,
+            "month": safe("За месяц", lambda: dev.month_report(conn, f.month), None) if st else None,
+            "charts": charts, "last_run": dev.last_request(conn), "pending": dev.pending(conn), "message": message}
+
+
+def dev_action(conn: psycopg.Connection, settings: Settings, f: Filters,
+               form: dict[str, list[str]]) -> tuple[str, int, str, dict]:
+    if (form.get("action") or [""])[0] == "refresh":
+        return ("requested" if dev.request(conn) else "busy"), 0, "", {}
+    return "", 0, "", {}
 
 
 # ----- E-mail -----

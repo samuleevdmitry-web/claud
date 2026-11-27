@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% from "macros.html" import chart_block %}
+{% block title %}Разработка{% endblock %}
+
+{% macro task_row(t, show_stage=False) %}
+  <tr>
+    <td>{{ t.title }}{% if t.is_bug and t.stage != 'bugs' %} <span class="badge badge-muted">баг</span>{% endif %}</td>
+    {% if show_stage %}<td class="small">{{ stages.get(t.stage, t.stage) }}</td>{% endif %}
+    <td class="small">{{ t.created_at.strftime('%d.%m.%Y') if t.created_at else '' }}</td>
+    <td class="num small">{% if t.days is not none %}{{ t.days }} дн.{% if not t.entered_exact %} <span class="muted" title="зашла на этап до начала сбора — примерно">≈</span>{% endif %}{% endif %}</td>
+    <td class="small {{ 'bad' if t.overdue else '' }}">{{ t.due_date.strftime('%d.%m.%Y') if t.due_date else '' }}{% if t.overdue %} — просрочена{% endif %}</td>
+  </tr>
+{% endmacro %}
+
+{% block content %}
+{% if message %}<div class="alert alert-ok" role="status"><span class="alert-icon" aria-hidden="true">✓</span><span>{{ message }}</span></div>{% endif %}
+
+{% if not configured and not status %}
+<div class="card muted">WEEEK не подключён: добавьте строку WEEEK_TOKEN=… в .env (токен — в настройках рабочего пространства WEEEK,
+  раздел API) и перезапустите сборщик. Проект и доска — «{{ project }}» → «{{ board }}» (меняются строками WEEEK_PROJECT и WEEEK_BOARD).</div>
+{% else %}
+<section class="card">
+  <div class="report-head">
+    <div>
+      <div class="chart-title">Задачи по сайтам · WEEEK «{{ project }}» → «{{ board }}»</div>
+      <div class="muted small">{% if status %}Обновлено {{ status.last.strftime('%d.%m.%Y') }}, задач на доске {{ status.tasks|int }} · сбор с {{ status.first.strftime('%d.%m.%Y') }}{% else %}Задачи ещё не загружались{% endif %}
+        {% if last_run %} · последнее обновление по кнопке: {% if last_run.error %}<span class="bad">{{ last_run.error }}</span>{% elif last_run.done_at %}{{ last_run.result }}{% else %}ждёт сборщика{% endif %}{% endif %}</div>
+    </div>
+    <form method="post" action="/dev/action"><input type="hidden" name="site" value="{{ f.counter_id }}">
+      <button type="submit" name="action" value="refresh" class="secondary" {% if pending %}disabled{% endif %}>{{ 'Обновление запрошено' if pending else 'Обновить сейчас' }}</button></form>
+  </div>
+  <p class="note">Сборщик забирает задачи раз в день. Этапы — колонки доски: «Бэк» — все задачи, «Баги» — срочные ошибки на сайте,
+    «В работе» — у разработчика, «На тесте» — сдано, проверяем, «Сделано». Даты закрытия в WEEEK нет — она и дни на этапе считаются
+    по ежедневным снимкам доски; до начала сбора — примерно, по дате последнего изменения (≈).</p>
+</section>
+
+{% if now %}
+<h2>Сейчас на доске</h2>
+{% guard "Сейчас на доске" %}
+<div class="tiles">
+  {% for key in open_stages if key != 'other' or now.stages[key] %}
+  <div class="tile"><div class="tile-label">{{ stages[key] }}</div><div class="tile-value">{{ now.stages[key]|length }}</div>
+    {% if key == 'bugs' and now.stages[key] %}<div class="tile-note bad">срочные</div>{% endif %}</div>
+  {% endfor %}
+  <div class="tile"><div class="tile-label">Просрочено</div><div class="tile-value {{ 'bad' if now.overdue else '' }}">{{ now.overdue|int }}</div>
+    <div class="tile-note">из {{ now.open|int }} открытых</div></div>
+</div>
+{% for key in ('bugs', 'in_progress', 'testing', 'backlog', 'other') if now.stages[key] %}
+<details class="card plan" {% if key in ('bugs', 'in_progress', 'testing') %}open{% endif %}>
+  <summary><strong>{{ stages[key] }}</strong> <span class="muted">— {{ now.stages[key]|length }}</span></summary>
+  <table class="dev-table">
+    <colgroup><col><col class="w-date"><col class="w-days"><col class="w-due"></colgroup>
+    <thead><tr><th>Задача</th><th>Создана</th><th class="num">На этапе</th><th>Срок</th></tr></thead>
+    <tbody>{% for t in now.stages[key] %}{{ task_row(t) }}{% endfor %}</tbody>
+  </table>
+</details>
+{% endfor %}
+{% endguard %}
+{% endif %}
+
+{% if month %}
+<h2>{{ f.month|month }}</h2>
+{% guard "За месяц" %}
+<div class="tiles">
+  <div class="tile"><div class="tile-label">Поставлено</div><div class="tile-value">{{ month.created|length }}</div>
+    <div class="tile-note">из них багов {{ month.bugs_created|int }}</div></div>
+  <div class="tile"><div class="tile-label">Закрыто («Сделано»)</div><div class="tile-value">{{ month.done|length }}</div>
+    <div class="tile-note">из них багов {{ month.bugs_done|int }}{% if month.approx %} · ≈ у {{ month.approx }} — дата примерная{% endif %}</div></div>
+  <div class="tile"><div class="tile-label">Срок задачи</div><div class="tile-value">{{ month.lead_days|dec if month.lead_days is not none else '—' }}</div>
+    <div class="tile-note">дней от постановки до «Сделано», в среднем</div></div>
+  <div class="tile"><div class="tile-label">На тесте</div><div class="tile-value">{{ month.testing_days|dec if month.testing_days is not none else '—' }}</div>
+    <div class="tile-note">дней проверки, в среднем</div></div>
+</div>
+{% if month.done %}
+<details class="card plan">
+  <summary><strong>Что сделано</strong> <span class="muted">— {{ month.done|length }}</span></summary>
+  <table class="dev-table">
+    <colgroup><col><col class="w-date"><col class="w-date"><col class="w-days"></colgroup>
+    <thead><tr><th>Задача</th><th>Создана</th><th>Сделано</th><th class="num">Дней</th></tr></thead>
+    <tbody>{% for t in month.done %}
+      <tr><td>{{ t.title }}{% if t.is_bug %} <span class="badge badge-muted">баг</span>{% endif %}</td>
+        <td class="small">{{ t.created_at.strftime('%d.%m.%Y') if t.created_at else '' }}</td>
+        <td class="small">{{ t.done_on.strftime('%d.%m.%Y') }}{% if not t.done_exact %} <span class="muted" title="закрыта до начала сбора — по дате изменения">≈</span>{% endif %}</td>
+        <td class="num small">{{ t.lead_days if t.lead_days is not none else '' }}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+</details>
+{% endif %}
+{% if month.created %}
+<details class="card plan">
+  <summary><strong>Поставлено за месяц</strong> <span class="muted">— {{ month.created|length }}</span></summary>
+  <table class="dev-table">
+    <colgroup><col><col class="w-due"><col class="w-date"></colgroup>
+    <thead><tr><th>Задача</th><th>Этап сейчас</th><th>Создана</th></tr></thead>
+    <tbody>{% for t in month.created %}<tr><td>{{ t.title }}</td><td class="small">{{ stages.get(t.stage, t.stage) }}</td>
+      <td class="small">{{ t.created_at.strftime('%d.%m.%Y') }}</td></tr>{% endfor %}</tbody>
+  </table>
+</details>
+{% endif %}
+{% endguard %}
+{% endif %}
+
+{% if charts %}
+<h2>Динамика</h2>
+<section class="grid-2">
+  {{ chart_block(charts, 'dev_trend', 'Поставлено и закрыто по месяцам') }}
+  {{ chart_block(charts, 'dev_open', 'Открытых задач на конец месяца') }}
+</section>
+{% endif %}
+<p class="note">Цели по задачам (закрыто, багов закрыто, срок задачи, открытых на конец квартала) — в «Стратегии», канал
+  «Сайт и B2B-портал»: факт по кварталам считается сам, план задаётся там же.</p>
+{% endif %}
+{% endblock %}
