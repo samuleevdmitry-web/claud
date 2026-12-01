@@ -38,7 +38,9 @@ KIND_NAMES = {"forms": "лиды с сайта (формы)", "calls": "вход
 # 7 — список сотрудников («Сотрудник», «E-Mail»): нераспознанный раньше файл пользователей читается заново.
 # 8 — справочник компаний Б24 (HTML-«xls», CSV); у заказов — ключ названия компании и ИНН для сверки с ним.
 # 9 — «Номенклатура из рассылки» — товар, а не рассылка; позиции заказа — с листа с суммой позиции.
-PARSER_VERSION = 9
+# 10 — на странице «Данные»: все колонки каждого листа и значения служебных колонок (статус, стадия, источник);
+#      заказы — по месяцам и статусам; файлы читаются от старых к новым.
+PARSER_VERSION = 10
 
 
 class CrmFileError(Exception):
@@ -150,8 +152,8 @@ def parse_file(path: Path, sheets: dict[str, list[tuple]] | None = None) -> CrmF
     parsed = _parse_orders_workbook(sheets)
     if parsed:
         return parsed
-    raise CrmFileError("не похоже ни на одну знакомую выгрузку. Листы и заголовки: " + "; ".join(
-        f"«{name}»: {', '.join(headers_preview(rows)) or 'пусто'}" for name, rows in sheets.items()))
+    raise CrmFileError("не похоже ни на одну знакомую выгрузку.\n" + "\n".join(
+        f"лист «{name}»:\n" + "\n".join(f"  {x}" for x in sheet_profile(rows)) for name, rows in sheets.items()))
 
 
 # ----- разбор -----
@@ -423,6 +425,43 @@ def find_orders_sheet(sheets: dict[str, list[tuple]]) -> tuple[str, int, dict[st
     return None
 
 
+# Колонки, значения которых не показываются на странице «Данные»: люди, контакты, названия, суммы, даты, номера.
+PRIVATE_HEADERS = ("клиент", "контрагент", "покупател", "заказчик", "партнер", "компан", "назван", "наименован",
+                   "организац", "имя", "фамил", "отчеств", "контакт", "телефон", "почт", "mail", "адрес", "инн",
+                   "кпп", "огрн", "ответствен", "менеджер", "сотрудник", "пользовател", "автор", "кем ", "коммент",
+                   "описан", "номенклатур", "товар", "артикул", "сумм", "цена", "стоимост", "колич", "дата", "время",
+                   "номер", "№", "id", "ссылк", "url", "сайт", "лид", "сделк", "заказ", "документ", "реквизит")
+
+
+def sheet_profile(rows: list[tuple], header_row: int | None = None, top: int = 8) -> list[str]:
+    """Устройство листа без данных: все заголовки колонок и значения служебных колонок (статус, стадия, источник,
+    тип) с числом строк — чтобы по странице «Данные» понять выгрузку, не показывая клиентов и контакты."""
+    if header_row is None:
+        header_row = next((i for i, row in enumerate(rows[:30])
+                           if sum(1 for v in row or () if _text(v) and not any(ch.isdigit() for ch in _text(v))) >= 3),
+                          None)
+        if header_row is None:
+            return []
+    header = [(_text(v) or "") for v in rows[header_row] or ()]
+    out = [f"все колонки ({len([h for h in header if h])}): " + ", ".join(f"«{h[:40]}»" for h in header if h)]
+    body = [r for r in rows[header_row + 1:] if r and any(v not in (None, "") for v in r)]
+    values = []
+    for i, h in enumerate(header):
+        hn = _head(h)
+        if not hn or any(w in hn for w in PRIVATE_HEADERS):
+            continue
+        counts = Counter(t for r in body if i < len(r) and (t := _text(r[i])))
+        if not counts or len(counts) > 25 or any("@" in v or sum(ch.isdigit() for ch in v) >= 5 for v in counts):
+            continue
+        shown = ", ".join(f"{v[:30]} {n}" for v, n in counts.most_common(top))
+        more = f" и ещё {len(counts) - top}" if len(counts) > top else ""
+        values.append(f"«{h[:40]}»: {shown}{more}")
+    if values:
+        out.append("значения: " + "; ".join(values))
+    out.append(f"строк с данными: {len(body)}")
+    return out
+
+
 def headers_preview(rows: list[tuple], limit: int = 25) -> list[str]:
     """Для сообщения «файл не распознан»: строка, похожая на заголовки (≥3 ячеек-текстов без цифр), — без данных."""
     for row in rows[:30]:
@@ -604,15 +643,18 @@ def _parse_orders_workbook(sheets: dict[str, list[tuple]]) -> CrmFile | None:
     for name, rows in sheets.items():
         found = _sheet_kind(rows)
         if not found:
-            info.append(f"лист «{name}»: не распознан (колонки: {', '.join(headers_preview(rows)) or 'нет'})")
+            info.append(f"лист «{name}»: не распознан")
+            info += [f"  {x}" for x in sheet_profile(rows)]
             continue
         kind, header_row, cols = found
+        profile = [f"  {x}" for x in sheet_profile(rows, header_row)]
         names = _names(rows, header_row, cols)
         cols_text = ", ".join(f"{COLUMN_NAMES.get(k, k)} ← «{v}»" for k, v in names.items())
         if kind == "staff":
             got = _parse_staff_sheet(rows, header_row, cols)
             staff += got
             info.append(f"лист «{name}»: сотрудники — {len(got)}; колонки: {cols_text}")
+            info += profile
             continue
         if kind == "companies":
             got = _parse_company_sheet(rows, header_row, cols)
@@ -620,22 +662,26 @@ def _parse_orders_workbook(sheets: dict[str, list[tuple]]) -> CrmFile | None:
             what = "лиды Б24 (контакты)" if any("лид" in _head(v) for v in rows[header_row]) else "компании"
             info.append(f"лист «{name}»: {what} — {len(got)} (с почтой {sum(1 for c in got if c.email_hashes)}, "
                         f"с телефоном {sum(1 for c in got if c.phone_hashes)}); колонки: {cols_text}")
+            info += profile
             continue
         if kind == "mailing_items":
             got = _parse_mailing_sheet(rows, header_row, cols)
             items |= got
             info.append(f"лист «{name}»: позиции рассылок — {len(got)} позиций в "
                         f"{len({x.mailing for x in got})} рассылках; колонки: {cols_text}")
+            info += profile
             continue
         part = _parse_order_sheet(rows, header_row, cols)
         if not part["orders"]:
             info.append(f"лист «{name}»: заказов с номером и датой нет; колонки: {cols_text}")
+            info += profile
             continue
         parts.append(part)
         items |= part["mailing_items"]
         extra = f", позиций рассылок {len(part['mailing_items'])}" if part["mailing_items"] else ""
         info.append(f"лист «{name}»: заказы — {len(part['orders'])} заказов ({part['count']} строк, с номенклатурой "
                     f"{len(part['lines'])}){extra}; колонки: {cols_text}")
+        info += profile
     if not parts and not items:
         if staff:
             return CrmFile("staff", date(1970, 1, 1), staff=staff, sheets_info=info)  # список без месяца

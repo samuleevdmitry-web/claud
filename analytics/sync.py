@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import astuple
 from datetime import date, timedelta
@@ -331,50 +332,63 @@ def _import_folder(conn: psycopg.Connection, folder: Path, log: Callable[[str], 
         db.purge_email_contacts(conn)
     done = db.imported_files(conn, crm_files.PARSER_VERSION, keep_contacts)
     out = []
-    for path in sorted(x for x in folder.iterdir() if x.suffix.lower() in excel.EXTENSIONS):
+    # от старых выгрузок к новым: у заказа из двух выгрузок (октябрь и ноябрь) остаются статус и сумма из новой
+    for path in sorted((x for x in folder.iterdir() if x.suffix.lower() in excel.EXTENSIONS),
+                       key=lambda x: (x.stat().st_mtime, x.name)):
         if path.name.startswith("~$"):
             continue  # временный файл открытого Excel
         sha = crm_files.sha256(path)
         if sha in done:
             continue
         try:
-            sheets = excel.read_sheets(path)
-            if semantics.is_semantics(sheets):
-                sem = semantics.parse_sheets(sheets)
-                db.save_semantics(conn, sha, path.name, sem, crm_files.PARSER_VERSION)
-                _report(conn, sha, path.name, f"семантика — {sem.rows} фраз, {len(sem.positions)} позиций", log)
-                out.append(sem)
-                continue
-            parsed = crm_files.parse_file(path, sheets)
-        except Exception as exc:  # noqa: BLE001 — битый или чужой файл не должен останавливать загрузку остальных
+            parsed = _import_file(conn, path, sha, log, keep_contacts)
+        except Exception as exc:  # noqa: BLE001 — ошибка одного файла не останавливает остальные и видна на «Данных»
             db.skip_crm_file(conn, sha, path.name, crm_files.PARSER_VERSION)
-            _report(conn, sha, path.name, f"не загружен — {exc}", log)
+            _report(conn, sha, path.name, f"не загружен — ошибка при сохранении: {type(exc).__name__}: "
+                                          f"{str(exc)[:300]}", log)
             continue
-        if parsed.kind == "staff":
-            db.replace_staff(conn, parsed.staff, keep_contacts)
-            parsed.kind = "staff" if keep_contacts else "staff_hidden"
-            db.save_crm_file(conn, sha, path.name, parsed, crm_files.PARSER_VERSION, keep_contacts)
-            note = ("имена и адреса сохранены для списков" if keep_contacts
-                    else "сохранены только отпечатки; имена и адреса — при EMAIL_LISTS=on в .env")
-            _report(conn, sha, path.name, "\n".join([f"сотрудники — {len(parsed.staff)}; {note}"] + parsed.sheets_info), log)
+        if parsed is not None:
             out.append(parsed)
-            continue
-        known = 0
-        if parsed.orders:  # сколько заказов уже есть из других выгрузок — до того, как этот файл их дополнит
-            known = conn.execute("SELECT count(*) FROM orders_1c WHERE order_no = ANY (%s)",
-                                 ([o.order_no for o in parsed.orders],)).fetchone()[0]
-        rows = db.save_crm_file(conn, sha, path.name, parsed, crm_files.PARSER_VERSION, keep_contacts)
-        if parsed.kind == "orders" or parsed.kind == "mailing_items":
-            text = orders_summary(parsed, known)
-        elif parsed.kind == "companies":
-            text = companies_summary(conn, sha, parsed, keep_contacts)
-        else:
-            text = f"{crm_files.KIND_NAMES[parsed.kind]} за {parsed.month:%m.%Y}, {rows} строк"
-        _report(conn, sha, path.name, text, log)
-        out.append(parsed)
     if any(p.kind in ("orders", "companies") for p in out if hasattr(p, "kind")):
         refresh_company_summaries(conn)
     return out
+
+
+def _import_file(conn: psycopg.Connection, path: Path, sha: str, log: Callable[[str], None], keep_contacts: bool):
+    """Один файл из папки imports; None — файл не распознан (причина записана для страницы «Данные»)."""
+    try:
+        sheets = excel.read_sheets(path)
+        if semantics.is_semantics(sheets):
+            sem = semantics.parse_sheets(sheets)
+            db.save_semantics(conn, sha, path.name, sem, crm_files.PARSER_VERSION)
+            _report(conn, sha, path.name, f"семантика — {sem.rows} фраз, {len(sem.positions)} позиций", log)
+            return sem
+        parsed = crm_files.parse_file(path, sheets)
+    except Exception as exc:  # noqa: BLE001 — битый или чужой файл не должен останавливать загрузку остальных
+        db.skip_crm_file(conn, sha, path.name, crm_files.PARSER_VERSION)
+        _report(conn, sha, path.name, f"не загружен — {exc}", log)
+        return None
+    if parsed.kind == "staff":
+        db.replace_staff(conn, parsed.staff, keep_contacts)
+        parsed.kind = "staff" if keep_contacts else "staff_hidden"
+        db.save_crm_file(conn, sha, path.name, parsed, crm_files.PARSER_VERSION, keep_contacts)
+        note = ("имена и адреса сохранены для списков" if keep_contacts
+                else "сохранены только отпечатки; имена и адреса — при EMAIL_LISTS=on в .env")
+        _report(conn, sha, path.name, "\n".join([f"сотрудники — {len(parsed.staff)}; {note}"] + parsed.sheets_info), log)
+        return parsed
+    known = 0
+    if parsed.orders:  # сколько заказов уже есть из других выгрузок — до того, как этот файл их дополнит
+        known = conn.execute("SELECT count(*) FROM orders_1c WHERE order_no = ANY (%s)",
+                             ([o.order_no for o in parsed.orders],)).fetchone()[0]
+    rows = db.save_crm_file(conn, sha, path.name, parsed, crm_files.PARSER_VERSION, keep_contacts)
+    if parsed.kind == "orders" or parsed.kind == "mailing_items":
+        text = orders_summary(parsed, known)
+    elif parsed.kind == "companies":
+        text = companies_summary(conn, sha, parsed, keep_contacts)
+    else:
+        text = f"{crm_files.KIND_NAMES[parsed.kind]} за {parsed.month:%m.%Y}, {rows} строк"
+    _report(conn, sha, path.name, text, log)
+    return parsed
 
 
 def _report(conn: psycopg.Connection, sha: str, name: str, text: str, log: Callable[[str], None]) -> None:
@@ -409,6 +423,16 @@ def orders_summary(parsed, known: int) -> str:
         lines.append(f"с номенклатурой или группой: {sum(1 for x in o if x.items or x.groups)}, "
                      f"с почтой или телефоном: {sum(1 for x in o if x.email_hashes or x.phone_hashes)}, "
                      f"уже были в базе из других выгрузок: {known}")
+        by_month: dict = {}
+        for x in o:
+            m = by_month.setdefault(x.order_date.replace(day=1), [0, 0.0])
+            m[0] += 1
+            m[1] += x.amount
+        lines.append("по месяцам заказа: " + "; ".join(
+            f"{m:%m.%Y} — {n} на {total:,.0f} ₽".replace(",", " ") for m, (n, total) in sorted(by_month.items())))
+        statuses = Counter(x.status or "без статуса" for x in o)
+        lines.append("статусы: " + ", ".join(f"{k[:30]} {n}" for k, n in statuses.most_common(10))
+                     + (f" и ещё {len(statuses) - 10}" if len(statuses) > 10 else ""))
     if parsed.mailing_items:
         mailings = {x.mailing for x in parsed.mailing_items}
         undated = {x.mailing for x in parsed.mailing_items if not x.mailing_date}

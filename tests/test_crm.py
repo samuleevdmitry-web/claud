@@ -234,7 +234,20 @@ def test_unknown_file_lists_headers_without_data(tmp_path):
                       title="Лист1")
     with pytest.raises(CrmFileError) as err:
         parse_file(path)
-    assert "Клиент, Почта, Комментарий" in str(err.value) and "ivanov" not in str(err.value)
+    assert "«Клиент», «Почта», «Комментарий»" in str(err.value) and "ivanov" not in str(err.value)
+    assert "Иванов" not in str(err.value) and "перезвонить" not in str(err.value)
+
+
+def test_sheet_profile_shows_columns_and_service_values_only():
+    """«Данные»: все заголовки и значения служебных колонок (статус, источник), но не клиенты, контакты и суммы."""
+    rows = [["Выгрузка лидов"], ["ID", "Название лида", "Стадия", "Источник", "Телефон", "Ответственный", "Сумма"]]
+    rows += [[i, f"Лид {i}", "В работе" if i % 3 else "Некачественный лид", "Веб-сайт" if i % 2 else "Звонок",
+              f"+7 900 000-00-{i:02d}", "Петрова", 1000 * i] for i in range(1, 7)]
+    text = "\n".join(crm_files.sheet_profile(rows))
+    assert "все колонки (7): «ID», «Название лида», «Стадия», «Источник»" in text
+    assert "«Стадия»: В работе 4, Некачественный лид 2" in text and "«Источник»: Веб-сайт 3, Звонок 3" in text
+    assert "строк с данными: 6" in text
+    assert not any(x in text for x in ("Лид 1", "+7 900", "Петрова", "6000"))
 
 
 @needs_db
@@ -255,7 +268,47 @@ def test_orders_import_and_retry_of_unknown_files(tmp_path):
         assert logs == []  # оба файла уже разобраны этой версией
         from analytics.dashboard import queries as q
         messages = {x["file_name"]: x["message"] for x in q.import_files(conn)}
-        assert messages["other.xlsx"].startswith("не загружен") and "Что-то, Ещё, Другое" in messages["other.xlsx"]
+        assert messages["other.xlsx"].startswith("не загружен") and "«Что-то», «Ещё», «Другое»" in messages["other.xlsx"]
+
+
+@needs_db
+def test_imports_go_oldest_first_and_one_broken_file_does_not_stop_others(tmp_path, monkeypatch):
+    """Заказ из двух выгрузок получает статус из более новой; ошибка сохранения одного файла видна на «Данные»,
+    а остальные файлы загружаются."""
+    import os as _os
+
+    from analytics import sync
+    with db.connect(TEST_DATABASE_URL) as conn:
+        conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+        db.apply_schema(conn)
+        head = ["Номер", "Дата", "Сумма", "Текущее состояние"]
+        # имя ноябрьского файла по алфавиту раньше октябрьского, но он новее — его статус и остаётся
+        new = sheet_file(tmp_path / "Заказы ноября.xlsx", [head, ["А-1", datetime(2026, 10, 20), 100, "Закрыт"],
+                                                            ["А-2", datetime(2026, 11, 3), 50, "В работе"]])
+        old = sheet_file(tmp_path / "заявки октябрь.xlsx", [head, ["А-1", datetime(2026, 10, 20), 100, "В работе"]])
+        _os.utime(old, (1_700_000_000, 1_700_000_000))
+        _os.utime(new, (1_800_000_000, 1_800_000_000))
+        logs = []
+        import_crm_folder(conn, tmp_path, log=logs.append)
+        assert conn.execute("SELECT order_no, status FROM orders_1c ORDER BY 1").fetchall() == [("А-1", "Закрыт"),
+                                                                                              ("А-2", "В работе")]
+        text = next(x for x in logs if "Заказы ноября" in x)
+        assert "по месяцам заказа: 10.2026 — 1 на 100 ₽; 11.2026 — 1 на 50 ₽" in text and "статусы:" in text
+        # сломанное сохранение одного файла
+        conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+        db.apply_schema(conn)
+        real = db.save_crm_file
+
+        def save(conn_, sha, name, *args, **kw):
+            if name.startswith("заявки"):
+                raise ValueError("сломалось")
+            return real(conn_, sha, name, *args, **kw)
+
+        monkeypatch.setattr(sync.db, "save_crm_file", save)
+        logs.clear()
+        import_crm_folder(conn, tmp_path, log=logs.append)
+        assert any("заявки октябрь.xlsx: не загружен — ошибка при сохранении: ValueError: сломалось" in x for x in logs)
+        assert conn.execute("SELECT count(*) FROM orders_1c").fetchone() == (2,)
 
 
 @pytest.mark.parametrize(
