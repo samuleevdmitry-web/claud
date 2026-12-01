@@ -30,9 +30,12 @@ class Resp:
         return self.data
 
 
+BOOL = (0, 1, "0", "1")  # как проверка boolean в WEEEK (True == 1): слово «true» — ошибка 422
+
+
 class FakeWeeek:
-    def __init__(self, tasks, status=200):
-        self.tasks_data, self.status, self.calls, self.headers = tasks, status, [], {}
+    def __init__(self, tasks, status=200, no_all=False):
+        self.tasks_data, self.status, self.calls, self.headers, self.no_all = tasks, status, [], {}, no_all
 
     def get(self, url, params=None, timeout=None):
         path = url.split("/public/v1", 1)[1]
@@ -45,9 +48,18 @@ class FakeWeeek:
             return Resp(200, {"success": True, "boards": [{"id": 7, "name": "Олдос", "projectId": 3}]})
         if path == "/tm/board-columns":
             return Resp(200, {"success": True, "boardColumns": COLUMNS})
+        for flag in ("all", "completed"):
+            if flag in params and (params[flag] not in BOOL or (flag == "all" and self.no_all)):
+                return Resp(422, {"success": False, "errors": {flag: [f"The {flag} field must be true or false."]}})
+        if str(params.get("all")) == "1":
+            data = self.tasks_data
+        elif str(params.get("completed")) == "1":
+            data = [t for t in self.tasks_data if t["isCompleted"] and not t["isDeleted"]]
+        else:
+            data = [t for t in self.tasks_data if not t["isCompleted"] and not t["isDeleted"]]
         offset, per = int(params["offset"]), int(params["perPage"])
-        page = self.tasks_data[offset:offset + per]
-        return Resp(200, {"success": True, "tasks": page, "hasMore": offset + per < len(self.tasks_data)})
+        page = data[offset:offset + per]
+        return Resp(200, {"success": True, "tasks": page, "hasMore": offset + per < len(data)})
 
 
 def test_client_reads_board_and_paginates():
@@ -59,7 +71,11 @@ def test_client_reads_board_and_paginates():
         weeek.find(client.projects(), "Продажи", "проект")
     tasks = client.tasks(3, 7)
     assert len(tasks) == 150 and [c[1]["offset"] for c in api.calls if c[0] == "/tm/tasks"] == [0, 100]
-    assert api.calls[-1][1]["all"] == "true"
+    assert api.calls[-1][1]["all"] == 1
+    # WEEEK не принял all — открытые и закрытые задачи двумя запросами
+    strict = FakeWeeek([task(1, 1), task(2, 5, isCompleted=True), task(3, 3, isDeleted=True)], no_all=True)
+    assert sorted(t.id for t in WeeekClient("t", session=strict).tasks(3, 7)) == [1, 2]
+    assert [c[1].get("completed") for c in strict.calls if c[0] == "/tm/tasks"] == [None, None, 1]
     old = weeek.parse_task({"id": 9, "title": "Старый формат", "boardColumnId": 4, "completed": True})
     assert old.column_id == 4 and old.is_completed
     with pytest.raises(WeeekError, match="WEEEK_TOKEN"):

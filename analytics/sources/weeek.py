@@ -2,8 +2,8 @@
 
 Public API v1: https://api.weeek.net/public/v1, заголовок Authorization: Bearer <токен> (токен — в настройках рабочего
 пространства WEEEK, раздел API). Проекты — GET /tm/projects; доски проекта — GET /tm/boards?projectId=; колонки доски —
-GET /tm/board-columns?boardId=; задачи — GET /tm/tasks?projectId=&boardId=&all=true&perPage=&offset= (all — вместе с
-закрытыми и удалёнными; ответ {"tasks": [...], "hasMore": true|false}).
+GET /tm/board-columns?boardId=; задачи — GET /tm/tasks?projectId=&boardId=&all=1&perPage=&offset= (all — вместе с
+закрытыми и удалёнными; булевы параметры — 1 или 0, слово true WEEEK не принимает; ответ {"tasks": [...], "hasMore": …}).
 
 Поля задачи разбираются терпимо: колонка — из locations[] этой доски или из boardColumnId; название проекта —
 name или title. Даты закрытия в API нет: её и время на этапах дашборд считает по ежедневным снимкам колонок.
@@ -22,7 +22,9 @@ MAX_PAGES = 200
 
 
 class WeeekError(RuntimeError):
-    pass
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 @dataclass
@@ -58,7 +60,7 @@ class WeeekClient:
         if resp.status_code == 429:
             raise WeeekError("WEEEK: слишком много запросов — повторим при следующей проверке")
         if resp.status_code >= 400:
-            raise WeeekError(f"WEEEK: HTTP {resp.status_code} на {path}: {resp.text[:200]}")
+            raise WeeekError(f"WEEEK: HTTP {resp.status_code} на {path}: {resp.text[:200]}", resp.status_code)
         try:
             return resp.json()
         except ValueError as exc:
@@ -77,10 +79,32 @@ class WeeekClient:
                 for c in self._get("/tm/board-columns", {"boardId": board_id}).get("boardColumns", [])]
 
     def tasks(self, project_id: int, board_id: int) -> list[Task]:
+        """Все задачи доски, вместе с закрытыми и удалёнными (all=1; булевы параметры WEEEK — только 1 и 0).
+
+        Если WEEEK не примет all, задачи собираются двумя запросами: открытые и закрытые (completed=1).
+        """
+        base = {"projectId": project_id, "boardId": board_id}
+        try:
+            return self._pages({**base, "all": 1}, board_id)
+        except WeeekError as exc:
+            if exc.status != 422:
+                raise
+            first = exc
+        try:
+            merged = {t.id: t for t in self._pages(base, board_id)}
+        except WeeekError:
+            raise first from None
+        try:
+            merged.update({t.id: t for t in self._pages({**base, "completed": 1}, board_id)})
+        except WeeekError as exc:
+            if exc.status != 422:
+                raise
+        return list(merged.values())
+
+    def _pages(self, params: dict, board_id: int) -> list[Task]:
         out, offset = [], 0
         for _ in range(MAX_PAGES):
-            data = self._get("/tm/tasks", {"projectId": project_id, "boardId": board_id, "all": "true",
-                                           "perPage": PER_PAGE, "offset": offset})
+            data = self._get("/tm/tasks", {**params, "perPage": PER_PAGE, "offset": offset})
             page = data.get("tasks") or []
             out += [parse_task(t, board_id) for t in page]
             if not data.get("hasMore") or not page:
