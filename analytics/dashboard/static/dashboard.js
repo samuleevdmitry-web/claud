@@ -6,7 +6,7 @@
 
   function options(spec) {
     const ink = { muted: css("--text-muted"), secondary: css("--text-secondary"), primary: css("--text-primary") };
-    const colors = [css("--series-1"), css("--series-2"), css("--series-3")];
+    const colors = [css("--series-1"), css("--series-2"), css("--series-3"), css("--series-4"), css("--series-5")];
     const isBar = spec.kind === "bar";
     const many = spec.series.length > 1;
     // выбранный месяц: на линии — крупная точка, у столбцов остальные месяцы бледнее; плюс подписанная линия

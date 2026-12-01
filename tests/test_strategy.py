@@ -30,7 +30,7 @@ def test_seed_edit_and_quarter_facts():
         db.apply_schema(conn)
         assert strategy.seed(conn, 2027) and not strategy.seed(conn, 2027)  # только один раз
         # дополнение: цели по задачам WEEEK — в канал «Сайт и B2B-портал», тоже один раз
-        assert strategy.seed_addons(conn, 2027) == ["weeek_dev"] and strategy.seed_addons(conn, 2027) == []
+        assert strategy.seed_addons(conn, 2027) == ["weeek_dev", "smm"] and strategy.seed_addons(conn, 2027) == []
         items = strategy.items(conn, 2027)
         site = next(i for i in items if i["kind"] == "channel" and i["title"].startswith("Сайт и B2B-портал"))
         dev_goals = [i["body"]["metric"] for i in items if i["kind"] == "metric" and i["parent_id"] == site["item_id"]

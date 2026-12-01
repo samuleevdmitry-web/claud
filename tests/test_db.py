@@ -49,7 +49,7 @@ def test_schema_is_idempotent(conn):
         "001_metrika.sql", "002_metrika_views.sql", "003_webmaster.sql", "004_webmaster_views.sql", "005_maps.sql",
         "006_dashboard.sql", "007_wordstat.sql", "008_rabbit.sql", "009_metrika_pages.sql", "010_crm.sql", "011_semantics.sql", "012_email.sql",
         "013_email_orders.sql", "014_mailing_items.sql", "015_email_lists.sql", "016_companies.sql", "017_seo_assistant.sql",
-        "018_counter_robots.sql", "019_strategy.sql", "020_competitors.sql", "021_mention_sources.sql", "022_serp.sql", "023_arsenkin_params.sql", "024_dev_tasks.sql",
+        "018_counter_robots.sql", "019_strategy.sql", "020_competitors.sql", "021_mention_sources.sql", "022_serp.sql", "023_arsenkin_params.sql", "024_dev_tasks.sql", "025_smm.sql",
     ]
 
 

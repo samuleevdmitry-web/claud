@@ -15,6 +15,8 @@
   --series-1: #2a78d6;
   --series-2: #eb6834;
   --series-3: #1baf7a;
+  --series-4: #7c5cd6;
+  --series-5: #d0457c;
   --accent-wash: #cde2fb;
   --status-good: #0ca30c;
   --status-bad: #d03b3b;
@@ -41,6 +43,8 @@
     --series-1: #3987e5;
     --series-2: #d95926;
     --series-3: #199e70;
+    --series-4: #9a7ff0;
+    --series-5: #e0628f;
     --accent-wash: #184f95;
   }
 }
@@ -62,6 +66,8 @@
   --series-1: #3987e5;
   --series-2: #d95926;
   --series-3: #199e70;
+  --series-4: #9a7ff0;
+  --series-5: #e0628f;
   --accent-wash: #184f95;
 }
 
@@ -385,4 +391,23 @@ button.is-busy::before {
   .dev-table .w-date { width: 5.5rem; }
   .dev-table .w-days { width: 4.5rem; }
   .dev-table .w-due { width: 7rem; }
+}
+
+/* SMM: карточки аккаунтов */
+.smm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; margin: 16px 0; }
+.smm-card { margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.smm-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 600; }
+.smm-num { font-size: 1.6rem; font-weight: 600; line-height: 1.2; }
+.smm-table { width: 100%; margin-top: 6px; }
+.smm-table td { padding: 4px 0; border-bottom: 1px solid var(--border, #eee); font-size: .9rem; }
+.smm-table tr:last-child td { border-bottom: 0; }
+.smm-off { opacity: .75; }
+.smm-posts { table-layout: fixed; width: 100%; }
+.smm-posts td:nth-child(3) { overflow-wrap: anywhere; }
+.smm-posts .w-net { width: 7.5rem; }
+.smm-posts .w-date { width: 4.5rem; }
+.smm-posts .w-n { width: 6.5rem; }
+@media (max-width: 640px) {
+  .smm-posts .w-net { width: 5rem; }
+  .smm-posts .w-n { width: 4.5rem; }
 }

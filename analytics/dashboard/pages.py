@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 import psycopg
 
-from analytics import competitors, dev, seo, serp, strategy
+from analytics import competitors, dev, seo, serp, smm, strategy
 from analytics import insights as ins
 from analytics.config import Settings
 from analytics.dashboard import queries as q
@@ -45,7 +45,7 @@ STREAM_NAMES = {"search": "статистика запросов", "query_analyt
 SOURCE_NAMES = {"metrika": "Метрика: сайты", "maps": "Метрика: Карты", "webmaster": "Вебмастер",
                 "wordstat": "Вордстат", "rabbit": "RabbitSeo", "report": "Отчёт за месяц",
                 "metrika_backfill": "Метрика: догрузка новых отчётов", "semantics": "Семантика",
-                "unisender": "UniSender", "competitors": "Конкуренты", "arsenkin": "Arsenkin: выдача", "weeek": "WEEEK: задачи"}
+                "unisender": "UniSender", "competitors": "Конкуренты", "arsenkin": "Arsenkin: выдача", "weeek": "WEEEK: задачи", "smm": "Соцсети (SMM)"}
 
 # Вкладки раздела «Трафик»: отчёты Метрики по группам, как в её интерфейсе.
 TRAFFIC_TABS = {
@@ -1389,6 +1389,81 @@ def dev_page(conn: psycopg.Connection, settings: Settings, f: Filters, params: d
             "now": safe("Сейчас на доске", lambda: dev.board_now(conn, f.today), None) if st else None,
             "month": safe("За месяц", lambda: dev.month_report(conn, f.month), None) if st else None,
             "charts": charts, "last_run": dev.last_request(conn), "pending": dev.pending(conn), "message": message}
+
+
+SMM_MESSAGES = {"requested": "Обновление запрошено: сборщик заберёт данные соцсетей в течение 15 минут.",
+                "busy": "Обновление уже ждёт сборщика."}
+
+
+def smm_page(conn: psycopg.Connection, settings: Settings, f: Filters, params: dict | None = None) -> dict:
+    """Соцсети: подписчики и прирост за месяц, публикации и просмотры, лучшие публикации, переходы на сайт, динамика."""
+    params = params or {}
+    d1 = f.month
+    d2 = min(shift_month(d1, 1) - timedelta(days=1), f.today)
+    accs = smm.accounts(conn)
+    change = smm.followers_change(conn, d1, d2)
+    stats = smm.month_stats(conn, d1, d2)
+    traffic = safe("Переходы из соцсетей", lambda: smm.site_traffic(conn, f.counter_id, f.audience,
+                                                                     shift_month(d1, -11), d1), {})
+    cards, shown = [], set()
+    for a in accs:
+        key = (a["network"], a["account_id"])
+        site = traffic.get((d1, a["network"])) if a["network"] not in shown else None
+        shown.add(a["network"])
+        cards.append({**a, "label": smm.NETWORKS.get(a["network"], a["network"]),
+                      "f": {"end": None, "change": None, "since": None, **(change.get(key) or {})},
+                      "s": {**dict.fromkeys(("posts", "views", "avg_views", "er", "reach", "visitors", "subscribed",
+                                             "unsubscribed", "reach_days")), **(stats.get(key) or {})},
+                      "site": site})
+    month_visits = sum(v["visits"] for (m, _), v in traffic.items() if m == d1)
+    month_leads = sum(v["leads"] for (m, _), v in traffic.items() if m == d1)
+    totals = {
+        "followers": sum(c["f"].get("end") or 0 for c in cards) if any(c["f"].get("end") for c in cards) else None,
+        "change": sum(c["f"]["change"] for c in cards if c["f"].get("change") is not None)
+        if any(c["f"].get("change") is not None for c in cards) else None,
+        "posts": sum(c["s"].get("posts") or 0 for c in cards),
+        "views": sum(c["s"].get("views") or 0 for c in cards),
+        "visits": month_visits if traffic else None, "leads": month_leads if traffic else None,
+    }
+    charts = {}
+    rows = safe("Динамика соцсетей", lambda: smm.trend(conn, f.month), []) if accs else []
+    while len(rows) > 3 and not any(rows[0]["followers"].values()) and not any(rows[0]["posts"].values()):
+        rows = rows[1:]
+    if rows:
+        labels = [month_short(r["month"]) for r in rows]
+        sel = month_short(f.month)
+        # один набор сетей на всех графиках — у каждой сети везде свой цвет
+        nets = [n for n in smm.NETWORKS if any(r["followers"].get(n) or r["posts"][n]
+                                               or (traffic.get((r["month"], n)) or {}).get("visits") for r in rows)]
+        if any(any(r["followers"].values()) or any(r["posts"].values()) for r in rows):
+            charts["smm_followers"] = chart("line", labels, [(smm.NETWORKS[n], [r["followers"].get(n) for r in rows])
+                                                             for n in nets], selected=sel)
+            charts["smm_posts"] = chart("bar", labels, [(smm.NETWORKS[n], [r["posts"][n] for r in rows]) for n in nets],
+                                        selected=sel)
+            charts["smm_views"] = chart("bar", labels, [(smm.NETWORKS[n], [r["views"][n] for r in rows]) for n in nets],
+                                        selected=sel)
+        if any((traffic.get((r["month"], n)) or {}).get("visits") for r in rows for n in nets):
+            charts["smm_site"] = chart("bar", labels, [(smm.NETWORKS[n], [(traffic.get((r["month"], n)) or {})
+                                                                          .get("visits", 0) for r in rows])
+                                                       for n in nets], selected=sel)
+    vk_days = safe("ВКонтакте по дням", lambda: smm.daily(conn, "vk", d1, d2), [])
+    if vk_days:
+        charts["smm_vk_daily"] = chart("bar", [d["day"].strftime("%d.%m") for d in vk_days],
+                                       [("Охват", [d["reach"] for d in vk_days]),
+                                        ("Посетители", [d["visitors"] for d in vk_days])])
+    return {"cards": cards, "missing": {k: (smm.NETWORKS[k], v) for k, v in smm.missing(settings).items()
+                                        if k not in {c["network"] for c in cards}},
+            "totals": totals, "top": safe("Лучшие публикации", lambda: smm.top_posts(conn, d1, d2), []),
+            "charts": charts, "status": smm.status(conn), "last_run": smm.last_request(conn),
+            "pending": smm.pending(conn), "message": SMM_MESSAGES.get(params.get("msg") or "", ""),
+            "networks": smm.NETWORKS, "has_metrika": bool(f.counter_id)}
+
+
+def smm_action(conn: psycopg.Connection, settings: Settings, f: Filters,
+               form: dict[str, list[str]]) -> tuple[str, int, str, dict]:
+    if (form.get("action") or [""])[0] == "refresh":
+        return ("requested" if smm.request(conn) else "busy"), 0, "", {}
+    return "", 0, "", {}
 
 
 def dev_action(conn: psycopg.Connection, settings: Settings, f: Filters,

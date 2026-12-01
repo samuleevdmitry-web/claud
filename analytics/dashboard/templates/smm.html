@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% from "macros.html" import chart_block %}
+{% block title %}SMM{% endblock %}
+
+{% macro signed(x) %}{% if x is none %}—{% else %}{{ '+' if x > 0 else '−' if x < 0 else '' }}{{ (x|abs)|int }}{% endif %}{% endmacro %}
+
+{% block content %}
+{% if message %}<div class="alert alert-ok" role="status"><span class="alert-icon" aria-hidden="true">✓</span><span>{{ message }}</span></div>{% endif %}
+
+<section class="card">
+  <div class="report-head">
+    <div>
+      <div class="chart-title">Соцсети: Telegram, MAX, ВКонтакте, YouTube, Дзен</div>
+      <div class="muted small">{% if status %}Обновлено {{ status.last|local }}{% else %}Соцсети ещё не загружались{% endif %}
+        {% if last_run %} · последнее обновление по кнопке: {% if last_run.error %}<span class="bad">{{ last_run.error }}</span>{% elif last_run.done_at %}{{ last_run.result }}{% else %}ждёт сборщика{% endif %}{% endif %}</div>
+    </div>
+    <form method="post" action="/smm/action"><input type="hidden" name="site" value="{{ f.counter_id }}">
+      <button type="submit" name="action" value="refresh" class="secondary" {% if pending %}disabled{% endif %}>{{ 'Обновление запрошено' if pending else 'Обновить сейчас' }}</button></form>
+  </div>
+  <p class="note">Сборщик забирает соцсети раз в день. Подписчиков сети отдают только на сегодня — динамика копится
+    ежедневными снимками (ВКонтакте и выгрузки Дзена дают дни задним числом). Публикации месяца — по дате выхода, просмотры —
+    на день последнего обновления. Переходы на сайт и заявки — из Метрики.</p>
+</section>
+
+<h2>{{ f.month|month }}</h2>
+{% guard "Итоги месяца" %}
+<div class="tiles">
+  <div class="tile"><div class="tile-label">Подписчики</div><div class="tile-value">{{ totals.followers|int }}</div>
+    <div class="tile-note">{% if totals.change is not none %}{{ signed(totals.change) }} за месяц{% else %}прирост появится со второго снимка{% endif %}</div></div>
+  <div class="tile"><div class="tile-label">Публикаций</div><div class="tile-value">{{ totals.posts|int }}</div>
+    <div class="tile-note">вышло за месяц во всех сетях</div></div>
+  <div class="tile"><div class="tile-label">Просмотры</div><div class="tile-value">{{ totals.views|int }}</div>
+    <div class="tile-note">публикаций месяца</div></div>
+  <div class="tile"><div class="tile-label">Переходы на сайт</div><div class="tile-value">{{ totals.visits|int }}</div>
+    <div class="tile-note">{% if totals.visits is not none %}заявок {{ totals.leads|int }} · Метрика{% elif has_metrika %}в Метрике переходов из этих сетей нет{% else %}нет счётчика Метрики{% endif %}</div></div>
+</div>
+{% endguard %}
+
+{% guard "Аккаунты" %}
+<section class="smm-grid">
+  {% for c in cards %}
+  <article class="card smm-card">
+    <div class="smm-head">
+      <span class="badge badge-muted">{{ c.label }}</span>
+      {% if c.url %}<a href="{{ c.url }}" target="_blank" rel="noopener noreferrer">{{ c.title or c.account_id }}</a>{% else %}<strong>{{ c.title or c.account_id }}</strong>{% endif %}
+    </div>
+    {% if c.error %}<p class="small bad">{{ c.error }}{% if c.error_at %} <span class="muted">({{ c.error_at|local }})</span>{% endif %}</p>{% endif %}
+    <div class="smm-num">{{ c.f.end|int }} <span class="muted small">подписчиков{% if c.f.end is none and c.followers is not none %} на конец месяца — снимков ещё нет (сейчас {{ c.followers|int }}){% endif %}</span></div>
+    <div class="small muted">{% if c.f.change is not none %}{{ signed(c.f.change) }} {{ 'с ' ~ c.f.since.strftime('%d.%m') if c.f.since else 'за месяц' }}{% else %}прирост — со второго снимка{% endif %}{% if c.checked_at %} · проверено {{ c.checked_at|local }}{% endif %}</div>
+    <table class="smm-table">
+      <tbody>
+        <tr><td>Публикаций за месяц</td><td class="num">{{ (c.s.posts or 0)|int }}</td></tr>
+        <tr><td>Просмотров</td><td class="num">{{ c.s.views|int }}</td></tr>
+        <tr><td>В среднем на публикацию</td><td class="num">{{ c.s.avg_views|int }}</td></tr>
+        {% if c.network != 'max' %}<tr><td title="(лайки + комментарии + репосты) / просмотры">Вовлечённость (ER)</td><td class="num">{{ c.s.er|pct }}</td></tr>{% endif %}
+        {% if c.s.reach_days %}
+        <tr><td>Охват за месяц (сумма по дням)</td><td class="num">{{ c.s.reach|int }}</td></tr>
+        <tr><td>Посетители сообщества</td><td class="num">{{ c.s.visitors|int }}</td></tr>
+        <tr><td>Подписались / отписались</td><td class="num">{{ c.s.subscribed|int }} / {{ c.s.unsubscribed|int }}</td></tr>
+        {% endif %}
+        {% if c.site %}<tr><td>Переходы на сайт · заявки</td><td class="num">{{ c.site.visits|int }} · {{ c.site.leads|int }}</td></tr>{% endif %}
+      </tbody>
+    </table>
+    {% if c.extra.note %}<p class="small bad">{{ c.extra.note }}</p>{% endif %}
+    {% if c.network == 'vk' and c.extra.stats is defined and not c.extra.stats %}<p class="note">Охват и посетители — с ключом администратора сообщества (право «статистика»).</p>{% endif %}
+    {% if c.network == 'dzen' %}<p class="note">Публикации Дзена — из выгрузок Дзен Студии в папке imports/dzen.</p>{% endif %}
+  </article>
+  {% endfor %}
+  {% for key, item in missing.items() %}
+  <article class="card smm-card smm-off">
+    <div class="smm-head"><span class="badge badge-muted">{{ item[0] }}</span> <span class="muted">не подключено</span></div>
+    <p class="small">Добавьте в .env {{ item[1] }} и перезапустите сборщик.</p>
+  </article>
+  {% endfor %}
+</section>
+{% endguard %}
+
+{% if top %}
+<details class="card plan" open>
+  <summary><strong>Публикации месяца</strong> <span class="muted">— по просмотрам</span></summary>
+  <table class="smm-posts">
+    <colgroup><col class="w-net"><col class="w-date"><col><col class="w-n"><col class="w-n"></colgroup>
+    <thead><tr><th>Сеть</th><th>Дата</th><th>Публикация</th><th class="num">Просмотры</th><th class="num">Реакции</th></tr></thead>
+    <tbody>{% for p in top %}
+      <tr><td class="small">{{ networks.get(p.network, p.network) }}</td><td class="small">{{ p.day.strftime('%d.%m') }}</td>
+        <td>{% if p.url %}<a href="{{ p.url }}" target="_blank" rel="noopener noreferrer">{{ p.title }}</a>{% else %}{{ p.title }}{% endif %}</td>
+        <td class="num">{{ p.views|int }}</td><td class="num">{{ p.reactions|int if p.reactions else '—' }}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+</details>
+{% endif %}
+
+{% if charts %}
+<h2>Динамика</h2>
+<section class="grid-2">
+  {% if charts.smm_followers %}{{ chart_block(charts, 'smm_followers', 'Подписчики на конец месяца') }}{% endif %}
+  {% if charts.smm_posts %}{{ chart_block(charts, 'smm_posts', 'Публикаций за месяц') }}{% endif %}
+  {% if charts.smm_views %}{{ chart_block(charts, 'smm_views', 'Просмотры публикаций месяца') }}{% endif %}
+  {% if charts.smm_site %}{{ chart_block(charts, 'smm_site', 'Переходы на сайт из соцсетей (Метрика)') }}{% endif %}
+  {% if charts.smm_vk_daily %}{{ chart_block(charts, 'smm_vk_daily', 'ВКонтакте по дням: охват и посетители') }}{% endif %}
+</section>
+{% endif %}
+<p class="note">Цели по соцсетям (подписчики, публикации, просмотры, переходы и заявки) — в «Стратегии», канал «Бренд, контент
+  и соцсети»: факт по кварталам считается сам, план задаётся там же.</p>
+{% endblock %}

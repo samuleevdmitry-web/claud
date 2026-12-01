@@ -18,7 +18,7 @@ from datetime import date, timedelta
 
 import psycopg
 
-from analytics import dev, serp
+from analytics import dev, serp, smm
 from analytics.strategy_seed import ADDONS, SEED
 
 KINDS = ("goal", "channel", "field", "metric", "kpi_block", "kpi_item")
@@ -160,6 +160,17 @@ METRICS: dict[str, Metric] = {
     "ad": Metric("Визиты из рекламы", "визитов", "up", _metrika("visits", "source", "ad")),
     "ad_leads": Metric("Заявки из рекламы", "заявок", "up", _metrika("leads", "source", "ad")),
     "social": Metric("Визиты из соцсетей", "визитов", "up", _metrika("visits", "source", "social")),
+    "smm_followers": Metric("Подписчики в соцсетях", "подписчиков", "up", smm.metric("followers"),
+                            "SMM: Telegram, MAX, ВКонтакте, YouTube, Дзен — на конец квартала."),
+    **{f"smm_followers_{n}": Metric(f"Подписчики: {label}", "подписчиков", "up", smm.metric("followers", n),
+                                    "SMM: на конец квартала.") for n, label in smm.NETWORKS.items()},
+    "smm_posts": Metric("Публикаций в соцсетях", "публикаций", "up", smm.metric("posts"), "SMM: все сети."),
+    "smm_views": Metric("Просмотры публикаций в соцсетях", "просмотров", "up", smm.metric("views"),
+                        "SMM: просмотры публикаций, вышедших в квартале."),
+    "smm_visits": Metric("Переходы на сайт из соцсетей", "визитов", "up", smm.metric("visits"),
+                         "Метрика: ВКонтакте, YouTube, Telegram, MAX, Дзен."),
+    "smm_leads": Metric("Заявки из соцсетей", "заявок", "up", smm.metric("leads"),
+                        "Метрика: визиты из соцсетей с целью-заявкой."),
     "email_visits": Metric("Визиты из рассылок", "визитов", "up", _metrika("visits", "source", "email")),
     "email_open": Metric("Открываемость рассылок", "%", "up", _email("read_unique"), "UniSender, без рассылок сотрудникам."),
     "email_click": Metric("Переходы из писем", "%", "up", _email("clicked_unique"), "UniSender: доля доставленных писем."),

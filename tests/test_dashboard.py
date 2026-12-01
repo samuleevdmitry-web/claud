@@ -142,7 +142,7 @@ def test_every_section_renders(client):
         sync_metrika(conn, FakeMetrikaClient(goals, data, humans_share=0.8), 42, frozenset({1}), "lastsign",
                      since=aug, until=date(2026, 9, 30), today=date(2026, 10, 2), log=lambda _: None)
     for path in ("/", "/traffic", "/traffic?tab=geo", "/traffic?tab=time", "/traffic?tab=sources", "/leads",
-                 "/search", "/pf", "/recs", "/report", "/sales", "/email", "/keywords", "/seo", "/strategy", "/competitors", "/dev",
+                 "/search", "/pf", "/recs", "/report", "/sales", "/email", "/keywords", "/seo", "/strategy", "/competitors", "/dev", "/smm",
                  "/keywords/detail?k=ткань", "/demand", "/maps", "/status", "/traffic?tab=content",
                  "/traffic?tab=audience", "/traffic?tab=tech"):
         page = client.get(path, params={"month": "2026-09"})
@@ -391,6 +391,35 @@ def test_dev_page(client, monkeypatch):
     text = client.get("/dev", params={"month": "2026-09"}).text
     assert "Сейчас на доске" in text and "Баги" in text and "просрочена" in text and "не построен" not in text
     sent = client.post("/dev/action", data={"site": "42", "action": "refresh"}, follow_redirects=False)
+    assert sent.status_code == 303 and "msg=requested" in sent.headers["location"]
+    assert "Обновление запрошено" in client.get(sent.headers["location"]).text
+
+
+@needs_db
+def test_smm_page(client, monkeypatch):
+    from analytics import smm
+    from analytics.config import load_settings
+    from tests.test_smm import FakeNet, post, settings_with
+
+    nov = date(2026, 11, 1)
+    data = {("month", "total"): [(nov, [], [1000, 800, 2500, 20.0, 2.5, 150.0], {})]}
+    with db.connect(TEST_DATABASE_URL) as conn:
+        sync_metrika(conn, FakeMetrikaClient([], data), 42, frozenset(), "lastsign",
+                     since=nov, until=date(2026, 11, 30), today=date(2026, 12, 1), log=lambda _: None)
+    for name in ("TELEGRAM_CHANNELS", "VK_GROUPS", "YOUTUBE_CHANNELS", "DZEN_CHANNELS"):
+        monkeypatch.setenv(name, "")
+    text = client.get("/smm").text
+    assert "не подключено" in text and "TELEGRAM_CHANNELS" in text
+    monkeypatch.delenv("TELEGRAM_CHANNELS")
+    with db.connect(TEST_DATABASE_URL) as conn:
+        clients = {"telegram": lambda: FakeNet("telegram", 1000, [post("1", 3, 100, 5), post("2", 20, 300, 10)]),
+                   "vk": lambda: FakeNet("vk", 500, [post("5", 22, 200, 8)], fail="ВКонтакте не принял ключ")}
+        smm.sync(conn, settings_with(max_token="", youtube_api_key="", dzen_channels=()), date(2026, 11, 1),
+                 date(2026, 11, 30), log=lambda _: None, clients=clients)
+        assert load_settings().telegram_channels == ("oldostextile",)
+    text = client.get("/smm", params={"month": "2026-11"}).text
+    assert "Олдос telegram" in text and "Пост 2" in text and "ВКонтакте не принял ключ" in text
+    sent = client.post("/smm/action", data={"site": "42", "action": "refresh"}, follow_redirects=False)
     assert sent.status_code == 303 and "msg=requested" in sent.headers["location"]
     assert "Обновление запрошено" in client.get(sent.headers["location"]).text
 

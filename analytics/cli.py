@@ -13,7 +13,7 @@ from pathlib import Path
 
 import psycopg
 
-from analytics import competitors, db, dev, seo, serp
+from analytics import competitors, db, dev, seo, serp, smm
 from analytics.config import Settings, load_settings
 from analytics.schedule import HISTORY_START, RETRY_AFTER, TZ, due_sources, month_close_sources
 from analytics.sources.metrika import SLICES, MetrikaClient, MetrikaError, dimensions_for
@@ -33,7 +33,7 @@ from analytics.sync import import_crm_folder, sync_metrika, sync_rabbit, sync_un
 
 # Сколько последних дней перезагружать при плановом сборе: неделя и запас. Вебмастер отдаёт данные с задержкой
 # в несколько дней и уточняет их, поэтому у него окно больше.
-DEFAULT_DAYS = {"metrika": 14, "maps": 14, "webmaster": 30, "wordstat": 7, "rabbit": 14, "semantics": 7, "unisender": 14, "competitors": 1, "arsenkin": 31, "weeek": 1}
+DEFAULT_DAYS = {"metrika": 14, "maps": 14, "webmaster": 30, "wordstat": 7, "rabbit": 14, "semantics": 7, "unisender": 14, "competitors": 1, "arsenkin": 31, "weeek": 1, "smm": 1}
 SOURCE_ERRORS = (MetrikaError, WebmasterError, WordstatError, RabbitError, SemanticsError, UnisenderError)
 WORDSTAT_SINCE = date(2023, 1, 1)  # три полных года — чтобы видеть сезонность
 # Метрика, Карты, Вебмастер и RabbitSeo — раз в неделю, в понедельник: прошедшая неделя закрыта целиком.
@@ -388,13 +388,35 @@ def weeek_requests(settings: Settings, today: date) -> None:
             dev.finish_requests(conn, f"задач на доске: {n}", None)
 
 
+def _sync_smm(conn: psycopg.Connection, settings: Settings, since: date, until: date) -> int:
+    """Соцсети (раздел SMM): подписчики — снимок на сегодня, публикации — новые и просмотры за последние 60 дней."""
+    return smm.sync(conn, settings, since, until)
+
+
+def smm_requests(settings: Settings, today: date) -> None:
+    """Кнопка «Обновить сейчас» в разделе SMM."""
+    with db.connect(settings.database_url) as conn:
+        if not smm.pending(conn):
+            return
+        if not smm.configured(settings):
+            smm.finish_requests(conn, None, "Ни одна соцсеть не настроена в .env")
+            return
+        try:
+            n = _sync_smm(conn, settings, today - timedelta(days=7), today)
+        except Exception as exc:  # noqa: BLE001 — ошибка видна у кнопки
+            smm.finish_requests(conn, None, str(exc)[:500])
+        else:
+            smm.finish_requests(conn, f"публикаций обновлено: {n}", None)
+
+
 def _sync_unisender(conn: psycopg.Connection, settings: Settings, since: date, until: date) -> int:
     return sync_unisender(conn, UnisenderClient(settings.unisender_api_key), since, until, keep_emails=settings.email_lists)
 
 
 SYNCS = {"metrika": _sync_metrika, "maps": _sync_maps, "webmaster": _sync_webmaster, "wordstat": _sync_wordstat,
          "rabbit": _sync_rabbit, "semantics": _sync_semantics, "unisender": _sync_unisender,
-         "competitors": _sync_competitors, "arsenkin": _sync_arsenkin, "weeek": _sync_weeek}
+         "competitors": _sync_competitors, "arsenkin": _sync_arsenkin, "weeek": _sync_weeek,
+         "smm": _sync_smm}
 
 # Что должно быть настроено, чтобы `sync` загружал источник; явный `sync-<источник>` объяснит, чего не хватает.
 CONFIGURED = {
@@ -408,6 +430,7 @@ CONFIGURED = {
     "competitors": lambda s: True,  # список конкурентов — на странице «Конкуренты»; пустой — проверка ничего не делает
     "arsenkin": lambda s: bool(s.arsenkin_token) and s.arsenkin_schedule == "monthly",  # иначе — по кнопке
     "weeek": lambda s: bool(s.weeek_token),
+    "smm": lambda s: bool(smm.configured(s)),
 }
 
 
@@ -486,6 +509,9 @@ def import_crm(settings: Settings, today: date) -> list:
     with db.connect(settings.database_url) as conn:
         db.apply_schema(conn)
         parsed = import_crm_folder(conn, Path(settings.imports_dir), keep_contacts=settings.email_lists)
+        # выгрузки Дзен Студии — в imports/dzen
+        smm.import_folder(conn, Path(settings.imports_dir) / "dzen",
+                          smm.account_key("dzen", settings.dzen_channels[0]) if settings.dzen_channels else "dzen", today)
         # выгрузки Arsenkin, снятые вручную в его интерфейсе, — в imports/arsenkin
         host = _primary_host(conn, settings)
         if host:
@@ -523,7 +549,7 @@ def cmd_schedule(settings: Settings, check_every: int = 15 * 60) -> None:
     Проверка по журналу sync_runs, а не по таймеру: ноутбук может спать, и после пробуждения
     пропущенный сбор запустится при первой же проверке.
     """
-    print(f"Сбор по расписанию (по понедельникам, конкуренты и WEEEK — каждый день, "
+    print(f"Сбор по расписанию (по понедельникам, конкуренты, WEEEK и соцсети — каждый день, "
           f"Вордстат — {MONTHLY_ON['wordstat']}-го, выдача Arsenkin — {MONTHLY_ON['arsenkin']}-го, отчёт — {REPORT_DAY}-го): "
           f"проверка каждые {check_every // 60} мин")
     counters_at = None
@@ -576,6 +602,10 @@ def cmd_schedule(settings: Settings, check_every: int = 15 * 60) -> None:
                     print(f"{datetime.now(TZ):%d.%m %H:%M} ошибка (догрузка отчётов): {exc}", file=sys.stderr)
             elif backfill_failed and not backfill and "metrika" in sources and "metrika" not in incomplete:
                 close_backfill(settings, now.date())
+            try:  # «Обновить сейчас» в разделе SMM
+                smm_requests(settings, now.date())
+            except Exception as exc:
+                print(f"{datetime.now(TZ):%d.%m %H:%M} ошибка (SMM): {exc}", file=sys.stderr)
             try:  # «Обновить сейчас» в разделе «Разработка»
                 weeek_requests(settings, now.date())
             except Exception as exc:
@@ -640,6 +670,7 @@ def main(argv: list[str] | None = None) -> int:
         ("sync-competitors", "проверить конкурентов: страницы, sitemap, упоминания, спрос на бренд"),
         ("sync-arsenkin", "снять выдачу Яндекса и Google по важным ключам (Arsenkin Tools)"),
         ("sync-weeek", "загрузить задачи доски WEEEK (раздел «Разработка»)"),
+        ("sync-smm", "загрузить соцсети: Telegram, MAX, ВКонтакте, YouTube, Дзен (раздел SMM)"),
     ):
         p = sub.add_parser(name, help=help_)
         p.add_argument("--since", type=date.fromisoformat,

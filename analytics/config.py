@@ -41,6 +41,16 @@ class Settings:
     weeek_token: str = ""
     weeek_project: str = "Разработка"
     weeek_board: str = "Олдос"
+    # SMM: аккаунты в соцсетях. Telegram и Дзен — без ключей (публичные страницы); MAX — токен бота-администратора
+    # канала; ВКонтакте — ключ доступа; YouTube — ключ YouTube Data API.
+    telegram_channels: tuple[str, ...] = ()
+    max_token: str = ""
+    max_channels: tuple[str, ...] = ()
+    vk_token: str = ""
+    vk_groups: tuple[str, ...] = ()
+    youtube_api_key: str = ""
+    youtube_channels: tuple[str, ...] = ()
+    dzen_channels: tuple[str, ...] = ()
 
 
 def _list(name: str) -> tuple[str, ...]:
@@ -79,7 +89,21 @@ def load_settings() -> Settings:
         weeek_token=os.environ.get("WEEEK_TOKEN", "").strip(),
         weeek_project=os.environ.get("WEEEK_PROJECT", "").strip() or "Разработка",
         weeek_board=os.environ.get("WEEEK_BOARD", "").strip() or "Олдос",
+        # аккаунты Олдоса из подвала oldos.ru; пустая строка в .env — сеть не собирать
+        telegram_channels=_list_or("TELEGRAM_CHANNELS", ("oldostextile",)),
+        max_token=os.environ.get("MAX_TOKEN", "").strip(),
+        max_channels=_list("MAX_CHANNELS"),
+        vk_token=os.environ.get("VK_TOKEN", "").strip(),
+        vk_groups=_list_or("VK_GROUPS", ("oldostextile",)),
+        youtube_api_key=os.environ.get("YOUTUBE_API_KEY", "").strip(),
+        youtube_channels=_list_or("YOUTUBE_CHANNELS", ("@osoldos6388",)),
+        dzen_channels=_list_or("DZEN_CHANNELS", ("oldos_textile",)),
     )
+
+
+def _list_or(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    """Список через запятую; переменной нет — default, пустая — пустой список."""
+    return _list(name) if name in os.environ else default
 
 
 def _int(name: str, default: int) -> int:
