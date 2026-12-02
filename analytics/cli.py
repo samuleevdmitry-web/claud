@@ -154,10 +154,25 @@ def check_unisender(settings: Settings) -> None:
             print(f"  ссылок на сайт в письме: {len(links)}" + (f", например {links[0].url[:80]}" if links else ""))
 
 
+def check_dzen_metrika(settings: Settings) -> None:
+    """Доступ к счётчику Метрики канала Дзена и данные за последние 30 дней."""
+    counter = settings.dzen_metrika_counter
+    if not counter:
+        print("DZEN_METRIKA_COUNTER не задан — Дзен без Метрики")
+        return
+    client = MetrikaClient(settings.yandex_token)
+    info = client.counter(counter)
+    today = date.today()
+    rep = client.report(counter, ["ym:s:visits", "ym:s:pageviews"], [], today - timedelta(days=30), today)
+    visits, views = (int(v or 0) for v in (rep.rows[0]["metrics"] if rep.rows else [0, 0]))
+    print(f"Счётчик {counter} «{info.get('name', '')}» ({info.get('site', '')}): доступ есть; за 30 дней — "
+          f"визитов {visits}, просмотров {views}")
+
+
 def cmd_check(settings: Settings) -> int:
     ok = True
-    for title, check in (("Метрика", check_metrika), ("Вебмастер", check_webmaster), ("Вордстат", check_wordstat),
-                         ("UniSender", check_unisender)):
+    for title, check in (("Метрика", check_metrika), ("Метрика Дзена", check_dzen_metrika), ("Вебмастер", check_webmaster),
+                         ("Вордстат", check_wordstat), ("UniSender", check_unisender)):
         print(f"=== {title}")
         try:
             check(settings)

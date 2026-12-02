@@ -225,6 +225,8 @@ class MetrikaClient:
                 "include_undefined": "true",
                 "lang": "ru",
             }
+            if not dimensions:  # итог без группировок: пустой параметр Метрика не принимает
+                del params["dimensions"]
             if filters:
                 params["filters"] = filters
             if top:

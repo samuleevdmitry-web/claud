@@ -196,9 +196,10 @@ def page_kind(url: str) -> str:
 def sync_dzen_metrika(conn: psycopg.Connection, client, counter: int, account: str, since: date, today: date) -> int:
     """Счётчик Метрики канала Дзена: по дням (просмотры, посетители), по месяцам (визиты, посетители, просмотры, время)
     и публикации месяца. Возвращает, сколько строк публикаций загружено."""
-    start = max(since, today - timedelta(days=730))
     first = not conn.execute("SELECT 1 FROM smm_monthly WHERE network = 'dzen' AND account_id = %s LIMIT 1",
                              (account,)).fetchone()
+    # первая загрузка — история за 2 года (у сбора соцсетей своя история короче); дальше — с начала прошлого месяца
+    start = today - timedelta(days=730) if first else min(since, (today.replace(day=1) - timedelta(days=1)).replace(day=1))
     rep = client.report(counter, ["ym:s:users", "ym:s:pageviews"], ["ym:s:date"], start, today)
     days = []
     for r in rep.rows:

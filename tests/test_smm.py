@@ -431,14 +431,23 @@ def test_dzen_from_metrika_counter_and_manual_followers():
         conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
         db.apply_schema(conn)
         s = settings_with(telegram_channels=(), max_token="", vk_token="", youtube_api_key="", dzen_metrika_counter=93731401)
-        smm.sync(conn, s, date(2026, 11, 1), date(2026, 12, 2), log=lambda _: None,
-                 clients={"dzen": lambda: FakeNet("dzen", None, []), "dzen_metrika": lambda: FakeMetrika()})
+        fake = FakeMetrika()
+        smm.sync(conn, s, date(2026, 12, 1), date(2026, 12, 2), log=lambda _: None,
+                 clients={"dzen": lambda: FakeNet("dzen", None, []), "dzen_metrika": lambda: fake})
+        metrika_calls = fake.calls
+        # первая загрузка — история за 2 года, хотя сбор соцсетей пришёл только за вчера
+        assert ("ym:s:date", date(2024, 12, 2), date(2026, 12, 2)) in metrika_calls
         m = smm.metrika_month(conn, "dzen", "oldos_textile", date(2026, 11, 1))
         assert (m["visits"], m["users"], m["pageviews"]) == (300, 250, 900)
         pages = smm.top_pages(conn, "dzen", "oldos_textile", date(2026, 11, 1))
         assert [(p["url"], p["kind"], p["pageviews"]) for p in pages] == [("/a/abc", "статья", 500), ("/oldos_textile", "канал", 200)]
         assert pages[0]["link"] == "https://dzen.ru/a/abc"
         assert conn.execute("SELECT views, visitors FROM smm_daily WHERE network = 'dzen' AND day = '2026-11-20'").fetchone() == (90, 40)
+        # следующие сборы — с начала прошлого месяца
+        again = FakeMetrika()
+        smm.sync(conn, s, date(2026, 12, 1), date(2026, 12, 2), log=lambda _: None,
+                 clients={"dzen": lambda: FakeNet("dzen", None, []), "dzen_metrika": lambda: again})
+        assert ("ym:s:date", date(2026, 11, 1), date(2026, 12, 2)) in again.calls
         assert strategy.METRICS["smm_dzen_views"].compute(conn, {}, date(2026, 10, 1), date(2026, 12, 31)) == 900
         # подписчиков Дзен не отдаёт — вводятся вручную, снимок на сегодня
         smm.set_followers(conn, "dzen", "oldos_textile", 417, date(2026, 12, 2))
@@ -448,3 +457,23 @@ def test_dzen_from_metrika_counter_and_manual_followers():
                  clients={"dzen": lambda: FakeNet("dzen", None, []), "dzen_metrika": lambda: FakeMetrika("HTTP 403: Access denied")})
         note = conn.execute("SELECT extra->>'metrika_error' FROM smm_accounts WHERE network = 'dzen'").fetchone()[0]
         assert "нет доступа к счётчику 93731401" in note
+
+
+def test_check_dzen_metrika_prints_access(monkeypatch, capsys):
+    """`python -m analytics check`: доступ к счётчику Дзена и цифры за 30 дней; без группировок — без параметра."""
+    from analytics import cli
+    from analytics.sources.metrika import MetrikaClient
+
+    sent = []
+
+    def fake_get(self, path, params=None):
+        sent.append((path, dict(params or {})))
+        if path.startswith("/management"):
+            return {"counter": {"name": "Дзен Олдос", "site": "dzen.ru/oldos_textile"}}
+        return {"data": [{"dimensions": [], "metrics": [120, 340]}], "total_rows": 1}
+
+    monkeypatch.setattr(MetrikaClient, "_get", fake_get)
+    cli.check_dzen_metrika(settings_with(dzen_metrika_counter=93731401))
+    out = capsys.readouterr().out
+    assert "Счётчик 93731401 «Дзен Олдос»" in out and "доступ есть" in out and "визитов 120, просмотров 340" in out
+    assert "dimensions" not in sent[-1][1]
