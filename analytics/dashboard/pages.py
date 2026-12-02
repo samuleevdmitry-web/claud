@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 import psycopg
 
-from analytics import competitors, crm_raw, dev, seo, serp, smm, strategy
+from analytics import competitors, crm_raw, dev, seo, serp, smm, strategy, uploads
 from analytics import insights as ins
 from analytics.config import Settings
 from analytics.dashboard import queries as q
@@ -1392,6 +1392,96 @@ def dev_page(conn: psycopg.Connection, settings: Settings, f: Filters, params: d
             "now": safe("Сейчас на доске", lambda: dev.board_now(conn, f.today), None) if st else None,
             "month": safe("За месяц", lambda: dev.month_report(conn, f.month), None) if st else None,
             "charts": charts, "last_run": dev.last_request(conn), "pending": dev.pending(conn), "message": message}
+
+
+# ----- Загрузка файлов -----
+
+UPLOAD_MESSAGES = {"empty": "Файлы не выбраны — нажмите «Выбрать файлы» и отметьте один или несколько."}
+
+
+def upload_page(conn: psycopg.Connection, settings: Settings, f: Filters | None, params: dict | None = None) -> dict:
+    """Загрузка выгрузок: форма, итог последней загрузки по каждому файлу и чек-лист месяца — чего хватает."""
+    params = params or {}
+    today = f.today if f else date.today()
+    month = f.month if f else shift_month(today.replace(day=1), -1)
+    run_id = params.get("run") or ""
+    run = safe("Итог загрузки", lambda: uploads.run_result(conn, int(run_id)), None) if run_id.isdigit() else None
+    return {"targets": uploads.TARGETS, "run": run, "check_month": month,
+            "checklist": safe("Чек-лист месяца", lambda: month_checklist(conn, month), []),
+            "folder": settings.imports_dir, "max_mb": uploads.MAX_FILE // 1024 // 1024, "max_files": uploads.MAX_FILES,
+            "message": UPLOAD_MESSAGES.get(params.get("msg") or "", ""), "kind_names": KIND_LABELS}
+
+
+KIND_LABELS = {"orders": "заказы 1С", "b24_leads": "лиды Битрикс24", "companies": "компании Битрикс24",
+               "forms": "сводка: лиды с сайта → 1С", "calls": "сводка: входящие звонки", "mailing_items": "позиции рассылок",
+               "staff": "сотрудники", "staff_hidden": "сотрудники", "semantics": "таблица семантики", "serp": "Arsenkin",
+               "dzen": "Дзен Студия", "unknown": "не распознан"}
+
+
+def month_checklist(conn: psycopg.Connection, month: date) -> list[dict]:
+    """Что есть за месяц после загрузок: заказы и отгрузки 1С, лиды сайта и звонков, воронка, компании, рассылки."""
+    nxt = shift_month(month, 1)
+
+    def one(sql: str, args=()):
+        return conn.execute(sql, args).fetchone()
+
+    def item(title, ok, value, hint, optional=False):
+        return {"title": title, "ok": bool(ok), "value": value, "hint": hint, "optional": optional}
+
+    n_orders, amount = one("SELECT count(*), coalesce(sum(amount), 0) FROM orders_1c WHERE order_date >= %s "
+                           "AND order_date < %s AND coalesce(status, '') !~* '(отмен|аннул)'", (month, nxt))
+    ship = crm_raw.shipments(conn, month)
+    form_n, call_n = one("SELECT count(*) FILTER (WHERE channel = 'form'), count(*) FILTER (WHERE channel = 'call') "
+                         "FROM b24_leads WHERE month = %s", (month,))
+    leads = {"form": form_n, "call": call_n}
+    forms_sum = one("SELECT count(*) FROM crm_form_leads WHERE month = %s AND origin = 'summary'", (month,))[0]
+    calls_sum = one("SELECT count(*) FROM crm_call_leads WHERE month = %s AND origin = 'summary'", (month,))[0]
+    s = crm_stats(conn, month)
+    companies, comp_at = one("SELECT count(*), (SELECT max(imported_at) FROM crm_imports WHERE kind = 'companies') "
+                             "FROM companies")
+    mailings, items, possible = one("SELECT count(DISTINCT mailing), count(DISTINCT item_norm), count(DISTINCT item_norm) "
+                                    "FILTER (WHERE possible) FROM mailing_items WHERE mailing_date >= %s "
+                                    "AND mailing_date < %s", (month, nxt))
+    staff = one("SELECT count(*) FROM staff")[0]
+    full = n_orders >= crm_raw.MIN_MONTH_ORDERS
+    if s:
+        funnel_value = (f"новых клиентов с заказом {fmt_int(s['clients_total'])}, их заказы — {fmt_int(s['amount_total'])} ₽; "
+                        + ("собрана дашбордом из выгрузок" if crm_raw.is_raw(conn, month) else "из готовой сводки"))
+    elif leads.get("form") or leads.get("call"):
+        funnel_value = (f"не построена: заказов 1С за месяц {fmt_int(n_orders)} — нужна выгрузка заказов месяца целиком "
+                        f"(от {crm_raw.MIN_MONTH_ORDERS})" if not full else "не построена — проверьте «Данные»")
+    else:
+        funnel_value = "нет лидов за месяц"
+    return [
+        item("Заказы 1С за месяц", n_orders, f"{fmt_int(n_orders)} заказов на {fmt_int(amount)} ₽"
+             + ("" if full or not n_orders else " — похоже, не все заказы месяца"),
+             "Выгрузка заказов 1С за месяц: номер, дата, сумма, статус, клиент, почта, телефон, номенклатура. С колонками "
+             "«Сумма отгрузки», «% отгрузки» — отгрузки; «Рассылка», «Возможная рассылка» — товары из рассылок."),
+        item("Отгрузки 1С", ship, f"{fmt_int(ship['amount'])} ₽, из них по заказам прошлых месяцев "
+             f"{fmt_int(ship['prev_amount'])} ₽" if ship else "нет",
+             "Колонка «Сумма отгрузки» в выгрузке заказов: отгружено в этом месяце, в том числе по заказам прошлых."),
+        item("Лиды с сайта (Битрикс24)", leads.get("form") or forms_sum,
+             f"{fmt_int(leads.get('form') or forms_sum)} лидов" + (" (сводка)" if forms_sum and not leads.get("form") else ""),
+             "Выгрузка лидов Битрикс24 за месяц с источником «Веб-сайт» — со всеми колонками (ID, стадия, источник, дата "
+             "создания, телефоны, почта, компания)."),
+        item("Звонки (Битрикс24)", leads.get("call") or calls_sum,
+             f"{fmt_int(leads.get('call') or calls_sum)} звонков" + (" (сводка)" if calls_sum and not leads.get("call") else ""),
+             "Выгрузка лидов Битрикс24 за месяц с источником «Звонок» — со всеми колонками."),
+        item("Воронка «лиды → заказы 1С»", s, funnel_value,
+             "Строится сама по лидам и заказам месяца; заказ считается, если сделан в течение "
+             f"{crm_raw.WINDOW_DAYS} дней после лида."),
+        item("Компании Битрикс24", companies, f"{fmt_int(companies)} в справочнике"
+             + (f", последний файл {comp_at.astimezone(ZoneInfo('Europe/Moscow')):%d.%m.%Y}" if comp_at else ""),
+             "Выгрузка компаний Б24 (новые за месяц или все) со всеми колонками — с реквизитами (ИНН): по ним клиент 1С "
+             "сводится с лидами и базой рассылок."),
+        item("Позиции рассылок", mailings, f"{fmt_int(mailings)} рассылок, {fmt_int(items)} позиций"
+             + (f" (из них «возможных» {fmt_int(possible)})" if possible else "") if mailings else "нет",
+             "Колонки «Рассылка» и «Возможная рассылка (проверить цвет)» в выгрузке заказов; дата — в названии рассылки "
+             "(«Рассылка 12.11 …») или по первому заказу с отметкой."),
+        item("Сотрудники", staff, f"{fmt_int(staff)} в списке" if staff else "нет",
+             "Список пользователей Битрикс24 (сотрудник, e-mail): письма сотрудникам не считаются откликом клиентов.",
+             optional=True),
+    ]
 
 
 SMM_MESSAGES = {"requested": "Обновление запрошено: сборщик заберёт данные соцсетей в течение 15 минут.",

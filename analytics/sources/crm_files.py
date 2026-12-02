@@ -352,7 +352,10 @@ _EXACT = {name: key for key, names in ORDER_COLUMNS.items() for name in names}
 COLUMN_NAMES = {"order_no": "номер", "date": "дата", "amount": "сумма", "line_amount": "сумма строки",
                 "status": "статус", "client": "клиент", "email": "почта", "phone": "телефон", "item": "номенклатура",
                 "group": "группа", "color": "цвет", "mailing": "рассылка", "mailing_date": "дата рассылки",
-                "person": "сотрудник", "company": "компания", "inn": "ИНН"}
+                "person": "сотрудник", "company": "компания", "inn": "ИНН", "shipped": "сумма отгрузки",
+                "shipped_pct": "% отгрузки", "lead_id": "ID лида", "stage": "стадия", "lead_title": "название лида",
+                "source": "источник", "responsible": "ответственный", "line": "линия", "fail_reason": "причина провала",
+                "mailing_possible": "возможная рассылка"}
 
 
 # Колонки выгрузки лидов Б24 — точными названиями.

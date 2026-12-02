@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}Загрузка файлов{% endblock %}
+
+{% block content %}
+{% if message %}<div class="alert" role="status"><span class="alert-icon" aria-hidden="true">!</span><span>{{ message }}</span></div>{% endif %}
+
+<section class="card">
+  <div class="chart-title">Загрузить выгрузки</div>
+  <p class="hint">Выберите файлы (можно несколько сразу) — дашборд положит их в папку <code>{{ folder }}</code> на этом
+    компьютере и сразу разберёт: что нашлось в каждом файле, появится ниже. Контакты из файлов нужны для сведения
+    источников (лид ↔ компания ↔ заказ 1С ↔ рассылка) и хранятся, как и при загрузке через папку. Тот же файл второй раз
+    не копируется.</p>
+  <form method="post" action="/upload" enctype="multipart/form-data" class="upload-form">
+    {% if f %}<input type="hidden" name="site" value="{{ f.counter_id }}"><input type="hidden" name="month" value="{{ f.month.strftime('%Y-%m') }}">{% endif %}
+    <label class="upload-drop">
+      <input type="file" name="files" multiple accept=".xlsx,.xls,.csv" required>
+      <span class="small muted">Excel (.xlsx, .xls) или CSV, до {{ max_files }} файлов, каждый до {{ max_mb }} МБ</span>
+    </label>
+    <label class="small">Что это за файлы
+      <select name="target">{% for key, t in targets.items() %}<option value="{{ key }}">{{ t[1] }}</option>{% endfor %}</select>
+    </label>
+    <button type="submit">Загрузить и разобрать</button>
+  </form>
+  <p class="note">Разбор обычно занимает до минуты; большие выгрузки (тысячи строк) — дольше, не закрывайте страницу.</p>
+</section>
+
+{% if run %}
+{% guard "Итог загрузки" %}
+<section class="card table-card" id="result">
+  <div class="chart-title">Что нашлось в файлах · {{ run.created_at|local }}</div>
+  {% if run.error %}<p class="bad">Разбор прервался: {{ run.error }}. Файлы сохранены — сборщик разберёт их сам в течение 15 минут.</p>{% endif %}
+  <table class="upload-table">
+    <colgroup><col class="w-file"><col class="w-kind"><col></colgroup>
+    <thead><tr><th>Файл</th><th>Что это</th><th>Итог разбора</th></tr></thead>
+    <tbody>{% for x in run.files %}
+      <tr>
+        <td>{{ x.name }}{% if x.saved and x.saved != x.name %}<br><span class="muted small">сохранён как {{ x.saved }}</span>{% endif %}</td>
+        <td class="small">{% if x.error %}<span class="bad">не загружен</span>{% elif x.kind %}<span class="{{ 'bad' if x.kind == 'unknown' else '' }}">{{ kind_names.get(x.kind, x.kind) }}</span>{% if x.rows %}<br><span class="muted">{{ x.rows|int }} строк</span>{% endif %}{% else %}<span class="muted">ждёт сборщика</span>{% endif %}</td>
+        <td class="small pre">{% if x.error %}<span class="bad">{{ x.error }}</span>{% else %}{{ x.message or '—' }}{% endif %}</td>
+      </tr>
+    {% endfor %}</tbody>
+  </table>
+</section>
+{% endguard %}
+{% endif %}
+
+{% guard "Чек-лист месяца" %}
+<section class="card table-card">
+  <div class="chart-title">Чек-лист: {{ check_month|month }}</div>
+  <p class="hint">Что уже есть за месяц и что положить. Всё отмеченное считается само: продажи и воронка — в «Продажах»,
+    влияние рассылок — в «E-mail», цели — в «Стратегии», выводы — в отчёте за месяц. Месяц — тот, что выбран вверху страницы.</p>
+  <table class="upload-table">
+    <colgroup><col class="w-ok"><col class="w-what"><col class="w-value"><col></colgroup>
+    <thead><tr><th></th><th>Данные</th><th>Есть</th><th>Что положить</th></tr></thead>
+    <tbody>{% for c in checklist %}
+      <tr>
+        <td class="{{ 'good' if c.ok else ('muted' if c.optional else 'bad') }}" aria-label="{{ 'есть' if c.ok else 'нет' }}">{{ '✓' if c.ok else '—' }}</td>
+        <td>{{ c.title }}{% if c.optional %} <span class="muted small">(по желанию)</span>{% endif %}</td>
+        <td class="small">{{ c.value }}</td>
+        <td class="small muted">{{ c.hint }}</td>
+      </tr>
+    {% endfor %}</tbody>
+  </table>
+</section>
+{% endguard %}
+<p class="note">Все загруженные файлы и что в них нашлось — на странице «Данные». Файлы можно по-прежнему класть в папку
+  <code>{{ folder }}</code> руками — сборщик разберёт их в течение 15 минут.</p>
+{% endblock %}

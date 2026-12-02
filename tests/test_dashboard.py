@@ -142,7 +142,7 @@ def test_every_section_renders(client):
         sync_metrika(conn, FakeMetrikaClient(goals, data, humans_share=0.8), 42, frozenset({1}), "lastsign",
                      since=aug, until=date(2026, 9, 30), today=date(2026, 10, 2), log=lambda _: None)
     for path in ("/", "/traffic", "/traffic?tab=geo", "/traffic?tab=time", "/traffic?tab=sources", "/leads",
-                 "/search", "/pf", "/recs", "/report", "/sales", "/email", "/keywords", "/seo", "/strategy", "/competitors", "/dev", "/smm",
+                 "/search", "/pf", "/recs", "/report", "/sales", "/email", "/keywords", "/seo", "/strategy", "/competitors", "/dev", "/smm", "/upload",
                  "/keywords/detail?k=ткань", "/demand", "/maps", "/status", "/traffic?tab=content",
                  "/traffic?tab=audience", "/traffic?tab=tech"):
         page = client.get(path, params={"month": "2026-09"})
@@ -484,6 +484,40 @@ def test_possible_mailing_counts_in_email_effect(client, tmp_path):
     assert (row["possible"]["orders"], row["possible"]["amount"]) == (1, 200.0) and items["possible"]["orders"] == 1
     page = client.get("/email", params={"month": "2026-11"}).text
     assert "по «возможной»: 1" in page and "из них «возможных» 1" in page
+
+
+@needs_db
+def test_upload_page(client, tmp_path, monkeypatch):
+    """Файлы с формы — в папку imports и сразу в разбор; итог по каждому файлу и чек-лист месяца."""
+    import io
+
+    import openpyxl
+
+    monkeypatch.setenv("IMPORTS_DIR", str(tmp_path / "imports"))
+    monkeypatch.setenv("REPORTS_DIR", str(tmp_path / "reports"))
+    assert "Загрузить и разобрать" in client.get("/upload").text  # и в пустую базу
+    nov = date(2026, 11, 1)
+    with db.connect(TEST_DATABASE_URL) as conn:
+        sync_metrika(conn, FakeMetrikaClient([], {("month", "total"): [(nov, [], [1000, 800, 2500, 20.0, 2.5, 150.0], {})]}),
+                     42, frozenset(), "lastsign", since=nov, until=date(2026, 11, 30), today=date(2026, 12, 1),
+                     log=lambda _: None)
+    wb = openpyxl.Workbook()
+    wb.active.append(["Дата", "Клиент", "Номер", "Сумма", "Сумма отгрузки", "Номенклатура", "Рассылка"])
+    wb.active.append(["05.11.2026", "ООО Новый", "N-1", 5000, 5000, "Лён", "Рассылка 03.11 Лён"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    sent = client.post("/upload", data={"site": "42", "month": "2026-11", "target": "crm"},
+                       files=[("files", ("Заказы ноября.xlsx", buf.getvalue(), "application/octet-stream")),
+                              ("files", ("заметки.txt", b"x", "text/plain"))], follow_redirects=False)
+    assert sent.status_code == 303 and "run=" in sent.headers["location"]
+    assert (tmp_path / "imports" / "Заказы ноября.xlsx").exists()
+    page = client.get(sent.headers["location"]).text
+    assert "Что нашлось в файлах" in page and "заказы 1С — 1 заказов" in page
+    assert "заметки.txt" in page and "нужен файл Excel" in page
+    assert "Чек-лист: Ноябрь 2026" in page and "1 заказов на 5\xa0000 ₽" in page and "1 рассылок, 1 позиций" in page
+    assert client.post("/upload", data={"site": "42"}, follow_redirects=False).headers["location"].endswith("msg=empty")
+    blocked = client.post("/upload", headers={"origin": "https://evil.example"}, data={"site": "42"})
+    assert blocked.status_code == 403
 
 
 @needs_db

@@ -14,11 +14,12 @@ from zoneinfo import ZoneInfo
 
 import psycopg
 from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from analytics import db
+from analytics import db, uploads
 from analytics.config import load_settings
 from analytics.dashboard import guard, pages
 from analytics.format import fmt_change, fmt_dec, fmt_duration, fmt_int, fmt_pct, month_name, month_short, month_with, plural
@@ -45,6 +46,7 @@ NAV = [
     ("report", "/report", "Отчёт за месяц", "doc"),
     ("demand", "/demand", "Спрос", "trend"),
     ("maps", "/maps", "Карты", "pin"),
+    ("upload", "/upload", "Загрузка файлов", "upload"),
     ("status", "/status", "Данные", "db"),
 ]
 # Разделы, где есть переключатель «Только люди / Весь трафик».
@@ -111,7 +113,7 @@ def render(request: Request, page: str, build: Callable[..., dict], site: int | 
                 if f.audience != "humans":
                     f = pages.resolve_filters(conn, settings, site, month, "humans", date.today()) or f
             context["f"] = f
-            if f is None and page != "status":
+            if f is None and page not in ("status", "upload"):  # загрузить файлы можно и в пустую базу
                 context.update(pages.status_page(conn, settings, None), empty=True)
                 template = "empty.html"
             else:
@@ -320,6 +322,52 @@ def _demand(conn: psycopg.Connection, settings, f: pages.Filters) -> dict:
 @app.get("/maps", response_class=HTMLResponse)
 def maps(request: Request, site: int | None = None, month: str | None = None, aud: str | None = None):
     return render(request, "maps", pages.maps_page, site, month, aud)
+
+
+@app.get("/upload", response_class=HTMLResponse)
+def upload_page(request: Request, site: int | None = None, month: str | None = None, aud: str | None = None):
+    return render(request, "upload", pages.upload_page, site, month, aud, params=dict(request.query_params))
+
+
+@app.post("/upload")
+async def upload_files(request: Request) -> Response:
+    """Файлы из формы — в папку imports (или её подпапку) и сразу в разбор; итог — на странице загрузки."""
+    from analytics.sources.crm_files import sha256
+
+    if not same_origin(request):
+        return PlainTextResponse("Запрос с другого сайта отклонён", status_code=403)
+    settings = load_settings()
+    form = await request.form(max_files=uploads.MAX_FILES)
+    back = {k: str(form.get(k)) for k in ("site", "month") if form.get(k)}
+    target = str(form.get("target") or "crm")
+    target = target if target in uploads.TARGETS else "crm"
+    folder = Path(settings.imports_dir) / uploads.TARGETS[target][0]
+    files = []
+    try:
+        for up in form.getlist("files"):
+            if not getattr(up, "filename", None):
+                continue
+            item = {"name": up.filename, "target": target}
+            try:
+                path = await run_in_threadpool(uploads.save, folder, up.filename, up.file)
+                item.update(saved=path.name, sha=await run_in_threadpool(sha256, path))
+            except uploads.UploadError as exc:
+                item["error"] = str(exc)
+            files.append(item)
+    finally:
+        await form.close()
+    if not files:
+        return RedirectResponse(f"/upload?{urlencode({**back, 'msg': 'empty'})}", status_code=303)
+    error = None
+    if any(x.get("sha") for x in files):
+        try:
+            await run_in_threadpool(uploads.process, settings, date.today())
+        except Exception as exc:  # noqa: BLE001 — ошибку разбора показываем на странице, файлы уже сохранены
+            guard.log.exception("разбор загруженных файлов")
+            error = f"{type(exc).__name__}: {exc}"[:500]
+    with db.connect(settings.database_url, PAGE_TIMEOUT_MS) as conn:
+        run_id = uploads.save_run(conn, files, error)
+    return RedirectResponse(f"/upload?{urlencode({**back, 'run': run_id})}", status_code=303)
 
 
 @app.get("/status", response_class=HTMLResponse)
