@@ -450,7 +450,9 @@ def orders_summary(parsed, known: int) -> str:
     if parsed.mailing_items:
         mailings = {x.mailing for x in parsed.mailing_items}
         undated = {x.mailing for x in parsed.mailing_items if not x.mailing_date}
+        possible = sum(1 for x in parsed.mailing_items if x.possible)
         lines.append(f"позиции рассылок: {len(parsed.mailing_items)} в {len(mailings)} рассылках"
+                     + (f", из них по «Возможной рассылке» (цвет не сверен): {possible}" if possible else "")
                      + (f" (без даты рассылки: {len(undated)})" if undated else ""))
     lines += parsed.sheets_info
     notes = parsed.notes

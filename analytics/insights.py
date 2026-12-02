@@ -1289,6 +1289,7 @@ def mail_items_stats(mailings: list[dict], matched: dict[tuple, list[dict]], ord
         days = sorted(o["days"] for o in got)
         rows.append({
             "mailing": m["mailing"], "day": m["day"], "items": m["items"], "campaigns": campaigns,
+            "possible_items": m.get("possible_items") or 0, "possible": _part([o for o in mine if o.get("possible")]),
             "delivered": delivered, "opened": aud.get("opened", 0), "clicked": aud.get("clicked", 0),
             "bought": _part(mine), "received": _part(got), "opened_buyers": _part(opened),
             "received_14": _part([o for o in got if o["days"] <= 14]),
@@ -1302,7 +1303,7 @@ def mail_items_stats(mailings: list[dict], matched: dict[tuple, list[dict]], ord
         return {k: sum(r[key][k] for r in rows) for k in ("orders", "clients", "amount")}
     uplifts = [r for r in rows if r["uplift"] is not None]
     return {
-        "rows": rows, "window": window,
+        "rows": rows, "window": window, "possible": total("possible"),
         "bought": total("bought"), "received": total("received"), "opened_buyers": total("opened_buyers"),
         "rest_base": total("rest_base"), "outside": total("outside"),
         "uplift": sum(r["uplift"] for r in uplifts) if uplifts else None,
@@ -1320,7 +1321,10 @@ def mail_items_findings(st: dict) -> list[Finding]:
                        f"Товары из рассылок купили в {plural(b['orders'], ORDERS)} на {fmt_int(b['amount'])} ₽ "
                        f"(в течение {st['window']} дней после рассылки). Из них клиент получил это письмо — "
                        f"{plural(r['orders'], ORDERS)} на {fmt_int(r['amount'])} ₽, открыл — {plural(o['orders'], ORDERS)} "
-                       f"на {fmt_int(o['amount'])} ₽."))
+                       f"на {fmt_int(o['amount'])} ₽."
+                       + (f" По позициям «возможной рассылки» (цвет не сверен) — {plural(st['possible']['orders'], ORDERS)} "
+                          f"на {fmt_int(st['possible']['amount'])} ₽; они входят в итог."
+                          if st.get("possible", {}).get("orders") else "")))
     if st["uplift"] is not None:
         best = max((x for x in st["rows"] if x["uplift"]), key=lambda x: x["uplift"], default=None)
         text = (f"Оценка влияния: рассылки дали около {plural(round(st['uplift']), ('покупателя', 'покупателей', 'покупателей'))} "

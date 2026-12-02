@@ -455,6 +455,38 @@ def test_sales_page_from_lead_exports(client, tmp_path, monkeypatch):
 
 
 @needs_db
+def test_possible_mailing_counts_in_email_effect(client, tmp_path):
+    """Покупка товара из «Возможной рассылки» входит в итог рассылки и показана отдельно."""
+    from analytics.config import load_settings
+    from analytics.dashboard import pages
+    from analytics.sync import import_crm_folder
+    from tests.test_crm import sheet_file
+
+    nov = date(2026, 11, 1)
+    sheet_file(tmp_path / "orders.xlsx", [
+        ["Дата", "Клиент", "Номер", "Сумма", "Номенклатура, артикул", "Рассылка", "Возможная рассылка (проверить цвет)",
+         "Электронная почта"],
+        ["03.11.2026", "ООО Ноль", "N-0", 50, "Лён белый", "Рассылка 03.11 Лён", "", "z@x.ru"],
+        ["05.11.2026", "ООО А", "N-1", 100, "Лён белый", "", "", "a@x.ru"],
+        ["06.11.2026", "ООО Б", "N-2", 200, "Лён серый", "", "Рассылка 03.11 Лён", "b@x.ru"]])
+    with db.connect(TEST_DATABASE_URL) as conn:
+        sync_metrika(conn, FakeMetrikaClient([], {("month", "total"): [(nov, [], [1000, 800, 2500, 20.0, 2.5, 150.0], {})]}),
+                     42, frozenset(), "lastsign", since=nov, until=date(2026, 11, 30), today=date(2026, 12, 1),
+                     log=lambda _: None)
+        logs = []
+        import_crm_folder(conn, tmp_path, log=logs.append)
+        assert any("из них по «Возможной рассылке» (цвет не сверен): 1" in x for x in logs)
+        f = pages.resolve_filters(conn, load_settings(), 42, "2026-11", None, date(2026, 12, 2))
+        items = pages.email_data(conn, load_settings(), f)["items"]
+    (row,) = items["rows"]
+    assert (row["items"], row["possible_items"]) == (2, 1)
+    assert (row["bought"]["orders"], row["bought"]["amount"]) == (3, 350.0)  # N-0, N-1 (лён белый) и N-2 (возможная)
+    assert (row["possible"]["orders"], row["possible"]["amount"]) == (1, 200.0) and items["possible"]["orders"] == 1
+    page = client.get("/email", params={"month": "2026-11"}).text
+    assert "по «возможной»: 1" in page and "из них «возможных» 1" in page
+
+
+@needs_db
 def test_monthly_report_file(client, tmp_path, monkeypatch):
     aug, sep = date(2026, 8, 1), date(2026, 9, 1)
     data = {("month", "total"): [(aug, [], [1000, 800, 2500, 20.0, 2.5, 150.0], {1: (10, 9)}),

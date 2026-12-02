@@ -930,7 +930,8 @@ ITEM_WINDOW_DAYS = 35  # заказ с товаром из рассылки сч
 def mailings_with_items(conn: psycopg.Connection, month: date) -> list[dict]:
     """Рассылки месяца из файла позиций рассылок: тема, дата, сколько позиций; рассылки без даты — отдельно."""
     return _all(conn, """
-        SELECT mailing, mailing_date AS day, count(DISTINCT item_norm) AS items
+        SELECT mailing, mailing_date AS day, count(DISTINCT item_norm) AS items,
+               count(DISTINCT item_norm) FILTER (WHERE possible) AS possible_items
         FROM mailing_items
         WHERE mailing_date >= %s AND mailing_date < %s
         GROUP BY 1, 2 ORDER BY 2, 1
@@ -975,11 +976,12 @@ def mail_item_orders(conn: psycopg.Connection, mailings: list[tuple[str, date]],
     query = f"""
         WITH m(mailing, day) AS ({m_sql}),
         map(mailing, day, campaign_id) AS ({map_sql}),
-        items AS (SELECT DISTINCT i.mailing, i.mailing_date AS day, i.item_norm
-                  FROM mailing_items i JOIN m ON m.mailing = i.mailing AND m.day = i.mailing_date),
+        items AS (SELECT i.mailing, i.mailing_date AS day, i.item_norm, bool_and(i.possible) AS possible
+                  FROM mailing_items i JOIN m ON m.mailing = i.mailing AND m.day = i.mailing_date GROUP BY 1, 2, 3),
         ml AS MATERIALIZED (
             SELECT it.mailing, it.day, o.order_no, o.order_date, o.client_hash, o.email_hashes, o.phone_hashes,
-                   o.company_key, o.inn_hash, sum(l.amount) AS amount, array_agg(DISTINCT l.item) AS items
+                   o.company_key, o.inn_hash, sum(l.amount) AS amount, array_agg(DISTINCT l.item) AS items,
+                   bool_and(it.possible) AS possible
             FROM items it
             JOIN order_lines l ON l.item_norm = it.item_norm
             JOIN orders_1c o ON o.order_no = l.order_no
@@ -1001,7 +1003,7 @@ def mail_item_orders(conn: psycopg.Connection, mailings: list[tuple[str, date]],
             FROM contacts k LEFT JOIN (SELECT DISTINCT email_hash FROM email_base) b USING (email_hash)
             GROUP BY 1
         )
-        SELECT ml.mailing, ml.day, ml.order_no, ml.order_date, ml.amount, ml.items, ml.client_hash,
+        SELECT ml.mailing, ml.day, ml.order_no, ml.order_date, ml.amount, ml.items, ml.client_hash, ml.possible,
                (ml.order_date - ml.day) AS days, recv.level, coalesce(ce.in_base, false) AS in_base,
                coalesce(ce.emails, '{}') AS emails
         FROM ml LEFT JOIN recv USING (mailing, day, order_no) LEFT JOIN ce USING (order_no)

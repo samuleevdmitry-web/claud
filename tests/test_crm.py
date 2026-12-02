@@ -525,3 +525,22 @@ def test_funnel_from_lead_exports(tmp_path, monkeypatch):
         # месяц без полной выгрузки заказов — воронку не строим
         monkeypatch.setattr(crm_raw, "MIN_MONTH_ORDERS", 100)
         assert any("воронка не построена" in x for x in crm_raw.rebuild(conn, log=lambda _: None))
+
+
+def test_possible_mailing_column():
+    """«Возможная рассылка (проверить цвет)» — тоже товар из рассылки, с пометкой; «да» в ней — та же рассылка, что в
+    «Рассылке» строки (подтверждённая главнее), а без неё — общая «Возможная рассылка»."""
+    rows = [["Дата", "Клиент", "Номер", "Сумма", "Номенклатура, артикул", "Рассылка", "Возможная рассылка (проверить цвет)"],
+            ["05.11.2026", "ООО А", "N-1", 100, "Лён белый", "Рассылка 03.11 Лён", ""],
+            ["06.11.2026", "ООО Б", "N-2", 200, "Лён серый", "", "Рассылка 03.11 Лён"],
+            ["07.11.2026", "ООО В", "N-3", 300, "Сатин", "Рассылка 05.11 Сатин", "да"],
+            ["09.11.2026", "ООО Г", "N-4", 400, "Бязь", "", "да"]]
+    assert crm_files._column_kind(crm_files._head("Возможная рассылка (проверить цвет)")) == "mailing_possible"
+    found = crm_files._sheet_kind(rows)
+    part = crm_files._parse_order_sheet(rows, found[1], found[2])
+    got = sorted((x.mailing, x.mailing_date, x.item, x.possible) for x in part["mailing_items"])
+    assert got == [("Возможная рассылка", None, "Бязь", True),
+                   ("Рассылка 03.11 Лён", date(2026, 11, 3), "Лён белый", False),
+                   ("Рассылка 03.11 Лён", date(2026, 11, 3), "Лён серый", True),
+                   ("Рассылка 05.11 Сатин", date(2026, 11, 5), "Сатин", False)]
+    assert part["first_order"]["Возможная рассылка"] == date(2026, 11, 9)

@@ -42,7 +42,8 @@ KIND_NAMES = {"forms": "лиды с сайта (формы)", "calls": "вход
 #      заказы — по месяцам и статусам; файлы читаются от старых к новым.
 # 11 — выгрузки лидов Б24 (ID, стадия, источник, дата создания) — лиды для воронки; ИНН из реквизитов компаний;
 #      «Сумма отгрузки» заказов; дата рассылки — из названия или по первому заказу с отметкой.
-PARSER_VERSION = 11
+# 12 — «Возможная рассылка (проверить цвет)»: номенклатура тоже из рассылки (цвет не сверен) — в расчёт e-mail.
+PARSER_VERSION = 12
 
 
 class CrmFileError(Exception):
@@ -379,6 +380,8 @@ def _column_kind(h: str) -> str | None:
         return "shipped_pct" if h.startswith("%") else None
     if "рассыл" in h and h.startswith(("номенклатур", "товар", "позици", "наименование")):
         return "item"  # «Номенклатура из рассылки» — товар, а не название рассылки
+    if "рассыл" in h and h.startswith("возможн"):
+        return "mailing_possible"  # «Возможная рассылка (проверить цвет)»: товар из рассылки, цвет не сверен
     if "рассыл" in h:
         if "дата" in h:
             return "mailing_date"
@@ -446,7 +449,7 @@ def _sheet_kind(rows: list[tuple]) -> tuple[str, int, dict[str, int]] | None:
             if "date" in cols or any(_ORDER_DATE.search(_text(r[col]) or "") for r in rows[i + 1:i + 6]
                                      if r and col < len(r)):
                 return "orders", i, cols
-        if "mailing" in cols and "item" in cols and "order_no" not in cols:
+        if cols.keys() & {"mailing", "mailing_possible"} and "item" in cols and "order_no" not in cols:
             return "mailing_items", i, cols
         if "person" in cols and "email" in cols and not cols.keys() & {"order_no", "mailing"}:
             return "staff", i, cols
@@ -566,10 +569,28 @@ def _parse_staff_sheet(rows: list[tuple], header_row: int, cols: dict[str, int])
 
 @dataclass(frozen=True)
 class MailingItem:
-    """Позиция рассылки: какой товар был в какой рассылке (тема рассылки — как её назвали в файле)."""
+    """Позиция рассылки: какой товар был в какой рассылке (тема рассылки — как её назвали в файле). possible —
+    из колонки «Возможная рассылка»: товар из рассылки, но цвет не сверен."""
     mailing: str
     mailing_date: date | None
     item: str
+    possible: bool = False
+
+
+YES = {"да", "+", "1", "x", "х", "v", "true", "yes", "возможно", "проверить"}
+
+
+def _mailing_names(row, cols, cell) -> list[tuple[str, bool]]:
+    """Рассылки строки: из «Рассылки» и из «Возможной рассылки». В «Возможной» вместо названия бывает отметка «да» —
+    тогда рассылка та же, что в колонке «Рассылка», а если её нет — «Возможная рассылка»."""
+    sure = _text(cell(row, "mailing"))
+    out = [(sure[:200], False)] if sure else []
+    maybe = _text(cell(row, "mailing_possible"))
+    if maybe:
+        name = (sure or "Возможная рассылка") if maybe.lower().strip(" .") in YES else maybe
+        if (name[:200], False) not in out:
+            out.append((name[:200], True))
+    return out
 
 
 def _names(rows: list[tuple], header_row: int, cols: dict[str, int]) -> dict[str, str]:
@@ -651,12 +672,11 @@ def _parse_order_sheet(rows: list[tuple], header_row: int, cols: dict[str, int])
                 except ValueError:
                     line_value = 0.0
             lines.append(OrderLine(no, item[:300], _text(cell(row, "color")), line_value))
-            mailing = _text(cell(row, "mailing"))
-            if mailing:
+            for mailing, possible in _mailing_names(row, cols, cell):
                 sent = _dt(cell(row, "mailing_date"))
                 sent_day = sent.date() if sent else date_in_text(mailing, when.date())
-                mailing_items.add(MailingItem(mailing[:200], sent_day, item[:300]))
-                first_order[mailing[:200]] = min(first_order.get(mailing[:200], when.date()), when.date())
+                mailing_items.add(MailingItem(mailing, sent_day, item[:300], possible))
+                first_order[mailing] = min(first_order.get(mailing, when.date()), when.date())
 
     def total(o) -> float:
         amounts = o["amounts"]
@@ -730,10 +750,12 @@ def _parse_mailing_sheet(rows: list[tuple], header_row: int, cols: dict[str, int
     for row in rows[header_row + 1:]:
         if not row:
             continue
-        mailing, item = _text(get(row, "mailing")), _text(get(row, "item"))
-        if mailing and item:
+        item = _text(get(row, "item"))
+        if not item:
+            continue
+        for mailing, possible in _mailing_names(row, cols, get):
             sent = _dt(get(row, "mailing_date"))
-            out.add(MailingItem(mailing[:200], sent.date() if sent else date_in_text(mailing), item[:300]))
+            out.add(MailingItem(mailing, sent.date() if sent else date_in_text(mailing), item[:300], possible))
     return out
 
 
@@ -850,7 +872,7 @@ def _parse_orders_workbook(sheets: dict[str, list[tuple]]) -> CrmFile | None:
     dated = {x.mailing for x in items if x.mailing_date}
     guessed = {m: first[m] for m in {x.mailing for x in items} - dated if m in first}
     if guessed:
-        items = {MailingItem(x.mailing, x.mailing_date or guessed.get(x.mailing), x.item) for x in items}
+        items = {MailingItem(x.mailing, x.mailing_date or guessed.get(x.mailing), x.item, x.possible) for x in items}
         info.append("дата рассылки не указана — взята по первому заказу с её отметкой: " + "; ".join(
             f"«{m[:60]}» — {d:%d.%m.%Y}" for m, d in sorted(guessed.items(), key=lambda kv: kv[1])))
     dates = [o.order_date for o in order_list] or [x.mailing_date for x in items if x.mailing_date]

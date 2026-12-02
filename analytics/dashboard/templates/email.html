@@ -98,22 +98,24 @@
       <th class="num">Доля купивших: получатели / остальная база</th><th class="num">Влияние ≈</th></tr></thead>
     <tbody>{% for r in items.rows %}
       <tr><td class="label" title="{{ r.mailing }}{% if r.campaigns %} — письмо: {{ r.campaigns|map(attribute='subject')|join('; ') }}{% endif %}">
-            {{ r.day.strftime('%d.%m') }} · {{ r.mailing }}<br><span class="muted">{{ r['items']|plural('позиция', 'позиции', 'позиций') }}</span></td>
+            {{ r.day.strftime('%d.%m') }} · {{ r.mailing }}<br><span class="muted">{{ r['items']|plural('позиция', 'позиции', 'позиций') }}{% if r.possible_items %}, из них «возможных» {{ r.possible_items }}{% endif %}</span></td>
           <td class="num">{% if r.campaigns %}{{ r.delivered|int }} / {{ r.opened|int }}{% else %}<span class="bad">письмо в UniSender не найдено</span>{% endif %}</td>
-          <td class="num">{{ r.bought.orders|int }} · {{ r.bought.amount|int }} ₽<br><span class="muted">без письма: {{ r.rest_base.orders|int }} из базы, {{ r.outside.orders|int }} вне базы</span></td>
+          <td class="num">{{ r.bought.orders|int }} · {{ r.bought.amount|int }} ₽<br><span class="muted">без письма: {{ r.rest_base.orders|int }} из базы, {{ r.outside.orders|int }} вне базы{% if r.possible.orders %}<br>по «возможной»: {{ r.possible.orders|int }} · {{ r.possible.amount|int }} ₽{% endif %}</span></td>
           <td class="num">{{ r.received.orders|int }} · {{ r.received.amount|int }} ₽{% if r.received.orders %}<br><span class="muted">за 14 дн.: {{ r.received_14.orders|int }} · медиана {{ r.days_median }} дн.</span>{% endif %}</td>
           <td class="num">{{ r.opened_buyers.orders|int }} · {{ r.opened_buyers.amount|int }} ₽</td>
           <td class="num">{% if r.rate_r is not none %}{{ r.rate_r|pct(2) }} / {{ r.rate_n|pct(2) }}{% else %}—{% endif %}</td>
           <td class="num">{% if r.uplift is not none %}+{{ r.uplift|round|int }} покуп.<br><span class="muted">≈ {{ (r.uplift_amount or 0)|int }} ₽{% if not r.reliable %}*{% endif %}</span>{% else %}—{% endif %}</td></tr>
     {% endfor %}
       <tr class="total"><td>Всего</td><td></td>
-          <td class="num">{{ items.bought.orders|int }} · {{ items.bought.amount|int }} ₽</td>
+          <td class="num">{{ items.bought.orders|int }} · {{ items.bought.amount|int }} ₽{% if items.possible.orders %}<br><span class="muted">по «возможной»: {{ items.possible.orders|int }} · {{ items.possible.amount|int }} ₽</span>{% endif %}</td>
           <td class="num">{{ items.received.orders|int }} · {{ items.received.amount|int }} ₽</td>
           <td class="num">{{ items.opened_buyers.orders|int }} · {{ items.opened_buyers.amount|int }} ₽</td><td></td>
           <td class="num">{% if items.uplift is not none %}+{{ items.uplift|round|int }} покуп.<br>≈ {{ (items.uplift_amount or 0)|int }} ₽{% else %}—{% endif %}</td></tr>
     </tbody>
   </table>
-  <p class="note">Заказ с товарами из двух рассылок считается в обеих. Влияние — оценка: если письмо шло только тем, кто уже
+  <p class="note">Позиции из колонки «Возможная рассылка (проверить цвет)» — тоже товар из рассылки (цвет не сверен): они
+    входят во все итоги и в оценку влияния; «по «возможной»» — заказы, совпавшие только по таким позициям.
+    Заказ с товарами из двух рассылок считается в обеих. Влияние — оценка: если письмо шло только тем, кто уже
     покупает такой товар, доля у получателей выше и без письма. * — получателей меньше 200, оценка ненадёжна.
     {% if items_info.undated %}В файле {{ items_info.undated }} позиций без даты рассылки — они не учтены.{% endif %}</p>
   {% endif %}
