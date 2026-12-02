@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Callable
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import psycopg
@@ -148,7 +148,7 @@ def sync(conn: psycopg.Connection, settings: Settings, since: date, today: date,
             log(f"  SMM: Дзен по Метрике (счётчик {settings.dzen_metrika_counter}) — публикаций в отчёте {pages}")
             conn.execute("UPDATE smm_accounts SET extra = (extra - 'metrika_error' - 'metrika_error_at') || %s "
                          "WHERE network = 'dzen' AND account_id = %s",
-                         (Jsonb({"metrika_at": datetime.now(timezone.utc).isoformat()}), key))
+                         (Jsonb({"metrika_at": datetime.now(UTC).isoformat()}), key))
         except Exception as exc:  # noqa: BLE001 — Метрика Дзена не мешает остальным сетям
             text = str(exc)
             if "403" in text or "401" in text:
@@ -158,7 +158,7 @@ def sync(conn: psycopg.Connection, settings: Settings, since: date, today: date,
                 INSERT INTO smm_accounts (network, account_id, title, extra) VALUES ('dzen', %s, %s, %s)
                 ON CONFLICT (network, account_id) DO UPDATE SET extra = smm_accounts.extra || EXCLUDED.extra
             """, (key, key, Jsonb({"metrika_error": f"Метрика Дзена: {text}"[:400],
-                                   "metrika_error_at": datetime.now(timezone.utc).isoformat()})))
+                                   "metrika_error_at": datetime.now(UTC).isoformat()})))
             errors.append(f"Метрика Дзена: {text}")
     for e in errors:
         log(f"  SMM: {e}")
