@@ -44,7 +44,9 @@
       <span class="badge badge-muted">{{ c.label }}</span>
       {% if c.url %}<a href="{{ c.url }}" target="_blank" rel="noopener noreferrer">{{ c.title or c.account_id }}</a>{% else %}<strong>{{ c.title or c.account_id }}</strong>{% endif %}
     </div>
-    {% if c.error %}<p class="small bad">{{ c.error }}{% if c.error_at %} <span class="muted">({{ c.error_at|local }})</span>{% endif %}</p>{% endif %}
+    {% if c.error and c.checked_at %}<p class="small warn">Последняя проверка {{ c.error_at|local }} не удалась: {{ c.error }}.
+      Данные — на {{ c.checked_at|local }}; повтор — раз в 2 часа.</p>
+    {% elif c.error %}<p class="small bad">{{ c.error }}{% if c.error_at %} <span class="muted">({{ c.error_at|local }})</span>{% endif %}</p>{% endif %}
     <div class="smm-num">{{ c.f.end|int }} <span class="muted small">подписчиков{% if c.f.end is none and c.followers is not none %} на конец месяца — снимков ещё нет (сейчас {{ c.followers|int }}){% endif %}</span></div>
     <div class="small muted">{% if c.f.change is not none %}{{ signed(c.f.change) }} {{ 'с ' ~ c.f.since.strftime('%d.%m') if c.f.since else 'за месяц' }}{% else %}прирост — со второго снимка{% endif %}{% if c.checked_at %} · проверено {{ c.checked_at|local }}{% endif %}</div>
     <table class="smm-table">
@@ -61,7 +63,7 @@
         {% if c.site %}<tr><td>Переходы на сайт · заявки</td><td class="num">{{ c.site.visits|int }} · {{ c.site.leads|int }}</td></tr>{% endif %}
       </tbody>
     </table>
-    {% if c.extra.note %}<p class="small bad">{{ c.extra.note }}</p>{% endif %}
+    {% if c.extra.note %}<p class="small warn">{{ c.extra.note }}</p>{% endif %}
     {% if c.network == 'vk' and c.extra.stats is defined and not c.extra.stats %}<p class="note">Охват и посетители — с ключом администратора сообщества (право «статистика»).</p>{% endif %}
     {% if c.network == 'dzen' %}<p class="note">Публикации Дзена — из выгрузок Дзен Студии в папке imports/dzen.</p>{% endif %}
   </article>

@@ -602,8 +602,11 @@ def cmd_schedule(settings: Settings, check_every: int = 15 * 60) -> None:
                     print(f"{datetime.now(TZ):%d.%m %H:%M} ошибка (догрузка отчётов): {exc}", file=sys.stderr)
             elif backfill_failed and not backfill and "metrika" in sources and "metrika" not in incomplete:
                 close_backfill(settings, now.date())
-            try:  # «Обновить сейчас» в разделе SMM
+            try:  # «Обновить сейчас» в разделе SMM; сети с ошибкой (t.me недоступен) — повтор раз в 2 часа
                 smm_requests(settings, now.date())
+                if smm.configured(settings):
+                    with db.connect(settings.database_url) as conn:
+                        smm.retry_failed(conn, settings, now.date())
             except Exception as exc:
                 print(f"{datetime.now(TZ):%d.%m %H:%M} ошибка (SMM): {exc}", file=sys.stderr)
             try:  # «Обновить сейчас» в разделе «Разработка»

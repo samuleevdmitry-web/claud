@@ -44,6 +44,7 @@ class Settings:
     # SMM: аккаунты в соцсетях. Telegram и Дзен — без ключей (публичные страницы); MAX — токен бота-администратора
     # канала; ВКонтакте — ключ доступа; YouTube — ключ YouTube Data API.
     telegram_channels: tuple[str, ...] = ()
+    telegram_proxy: str = ""  # http://… или socks5h://… — если t.me недоступен напрямую
     max_token: str = ""
     max_channels: tuple[str, ...] = ()
     vk_token: str = ""
@@ -91,6 +92,7 @@ def load_settings() -> Settings:
         weeek_board=os.environ.get("WEEEK_BOARD", "").strip() or "Олдос",
         # аккаунты Олдоса из подвала oldos.ru; пустая строка в .env — сеть не собирать
         telegram_channels=_list_or("TELEGRAM_CHANNELS", ("oldostextile",)),
+        telegram_proxy=os.environ.get("TELEGRAM_PROXY", "").strip(),
         max_token=os.environ.get("MAX_TOKEN", "").strip(),
         max_channels=_list("MAX_CHANNELS"),
         vk_token=os.environ.get("VK_TOKEN", "").strip(),

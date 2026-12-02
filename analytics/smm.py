@@ -82,7 +82,7 @@ def _clients(settings: Settings) -> dict:
     from analytics.sources.vk import VkClient
     from analytics.sources.youtube import YoutubeClient
 
-    return {"telegram": lambda: TelegramClient(), "max": lambda: MaxClient(settings.max_token),
+    return {"telegram": lambda: TelegramClient(proxy=settings.telegram_proxy), "max": lambda: MaxClient(settings.max_token),
             "vk": lambda: VkClient(settings.vk_token), "youtube": lambda: YoutubeClient(settings.youtube_api_key),
             "dzen": lambda: DzenClient()}
 
@@ -104,13 +104,15 @@ def account_key(network: str, ref: str) -> str:
 # ----- сбор -----
 
 def sync(conn: psycopg.Connection, settings: Settings, since: date, today: date,
-         log: Callable[[str], None] = print, clients: dict | None = None) -> int:
-    """Все настроенные сети. Ошибка одной сети не мешает остальным: она видна на странице SMM; если не удалось ни
-    одной — ошибка всего сбора (видна на странице «Данные»)."""
+         log: Callable[[str], None] = print, clients: dict | None = None, only: set[str] | None = None) -> int:
+    """Все настроенные сети (only — только эти). Ошибка одной сети не мешает остальным: она видна на странице SMM;
+    если не удалось ни одной — ошибка всего сбора (видна на странице «Данные»)."""
     factories = clients or _clients(settings)
     post_since = min(since, today - timedelta(days=POST_WINDOW))
     total, errors, tried = 0, [], 0
     for network, refs in configured(settings).items():
+        if only is not None and network not in only:
+            continue
         try:
             client = factories[network]()
         except SocialError as exc:
@@ -142,6 +144,31 @@ def sync(conn: psycopg.Connection, settings: Settings, since: date, today: date,
     if tried and len(errors) == tried:
         raise SocialError("; ".join(errors))
     return total
+
+
+RETRY_EVERY_HOURS = 2
+
+
+def failed_networks(conn: psycopg.Connection, hours: int = RETRY_EVERY_HOURS) -> set[str]:
+    """Сети, у которых последняя проверка не удалась больше hours часов назад, — их пора повторить, не дожидаясь
+    завтрашнего сбора (например, t.me был недоступен)."""
+    return {n for (n,) in conn.execute("""
+        SELECT DISTINCT network FROM smm_accounts
+        WHERE error IS NOT NULL AND error_at < now() - make_interval(hours => %s)
+          AND (checked_at IS NULL OR checked_at < error_at)
+    """, (hours,)).fetchall()}
+
+
+def retry_failed(conn: psycopg.Connection, settings: Settings, today: date, log: Callable[[str], None] = print,
+                 clients: dict | None = None) -> set[str]:
+    """Повтор сетей с ошибкой раз в RETRY_EVERY_HOURS часов; возвращает, какие сети повторены."""
+    networks = failed_networks(conn) & set(configured(settings))
+    if networks:
+        try:
+            sync(conn, settings, today - timedelta(days=1), today, log, clients, only=networks)
+        except SocialError:
+            pass  # ошибки уже записаны у сетей; повтор — через RETRY_EVERY_HOURS часов
+    return networks
 
 
 def _sync_account(conn, network, client, ref, key, post_since, since, today) -> int:

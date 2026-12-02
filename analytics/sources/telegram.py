@@ -2,11 +2,15 @@
 (публикации с просмотрами и реакциями; листается параметром ?before=<номер поста>).
 
 Просмотры больше тысячи Telegram показывает округлёнными («1.2K»). Комментарии в ленту не попадают.
+
+t.me у провайдеров в России бывает недоступен: запрос повторяется несколько раз, а через TELEGRAM_PROXY (http://…,
+socks5h://…) его можно пустить через свой прокси или VPN-клиент.
 """
 
 from __future__ import annotations
 
 import re
+import time
 from datetime import date, datetime
 
 import requests
@@ -70,18 +74,38 @@ def parse_feed(body: str, name: str) -> list[Post]:
     return posts
 
 
+RETRIES = 3
+PAUSE = 5.0  # секунд перед повтором: 5, 10…
+
+
 class TelegramClient:
-    def __init__(self, session: requests.Session | None = None):
+    def __init__(self, session: requests.Session | None = None, proxy: str = "", retries: int = RETRIES,
+                 pause: float = PAUSE):
         self.session = session or web.session()
+        self.proxy = proxy
+        if proxy:
+            self.session.proxies.update({"http": proxy, "https": proxy})
+        self.retries, self.pause = max(1, retries), pause
 
     def _get(self, url: str) -> tuple[str, str]:
-        try:
-            status, body, final = web.fetch(self.session, url)
-        except web.WebError as exc:
-            raise SocialError(f"Telegram: {exc}") from exc
-        if status >= 400:
-            raise SocialError(f"Telegram: HTTP {status} на {url}")
-        return body.decode("utf-8", "replace"), final
+        problem = ""
+        for attempt in range(self.retries):
+            if attempt:
+                time.sleep(self.pause * attempt)
+            try:
+                status, body, final = web.fetch(self.session, url)
+            except web.WebError as exc:
+                problem = str(exc)
+                continue
+            if status == 429 or status >= 500:
+                problem = f"HTTP {status}"
+                continue
+            if status >= 400:
+                raise SocialError(f"Telegram: HTTP {status} на {url}")
+            return body.decode("utf-8", "replace"), final
+        hint = ("через прокси из TELEGRAM_PROXY — проверьте, что он запущен и пускает подключения" if self.proxy else
+                "t.me бывает недоступен у провайдеров — повтор через 2 часа; надёжнее — TELEGRAM_PROXY в .env")
+        raise SocialError(f"Telegram: {problem} ({self.retries} попытки; {hint})")
 
     def channel(self, value: str) -> Account:
         name = channel_name(value)

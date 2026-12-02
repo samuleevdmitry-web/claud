@@ -32,7 +32,8 @@ def channel_name(value: str) -> str:
 def parse_channel(body: str) -> tuple[str, int | None]:
     m = re.search(r'<meta property="og:title" content="([^"]*)"', body)
     title = strip_tags(m.group(1)).strip() if m else ""
-    for pattern in (r'"subscribers(?:Count)?"\s*:\s*(\d+)', r'"subscribers"\s*:\s*\{\s*"count"\s*:\s*(\d+)',
+    for pattern in (r'"(?:subscribers|subscribersCount|subscribers_count|subscriberCount|followersCount|followers)"'
+                    r'\s*:\s*"?(\d+)', r'"subscribers"\s*:\s*\{\s*"count"\s*:\s*(\d+)',
                     r">\s*(\d[\d\s  .,]*\s*(?:тыс\.?|млн|K|M)?)\s*подписчик"):
         m = re.search(pattern, body, re.IGNORECASE)
         if m:
@@ -59,7 +60,9 @@ class DzenClient:
         if status >= 400:
             raise SocialError(f"Дзен: HTTP {status} на {url}")
         title, followers = parse_channel(text)
-        return Account("dzen", name, title or name, url, followers)
+        note = "" if followers is not None else ("На странице канала число подписчиков не найдено — оно будет из выгрузки "
+                                                 "Дзен Студии (таблица по дням с колонкой «Подписчики»)")
+        return Account("dzen", name, title or name, url, followers, {"note": note})
 
 
 # ----- выгрузки Дзен Студии -----

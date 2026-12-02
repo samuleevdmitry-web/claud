@@ -432,3 +432,6 @@ main code { overflow-wrap: anywhere; }
   .upload-table .w-file, .upload-table .w-what { width: 34%; }
   .upload-table .w-kind, .upload-table .w-value { width: 30%; }
 }
+
+/* Предупреждение мягче ошибки: данные есть, последняя проверка не удалась */
+.warn { background: var(--warning-bg); border-left: 3px solid var(--warning-border); padding: 6px 8px; border-radius: 4px; }

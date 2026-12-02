@@ -337,3 +337,45 @@ def test_configured_and_missing():
     assert set(smm.missing(s)) == {"max", "vk", "youtube", "dzen"} and "VK_TOKEN" in smm.missing(s)["vk"]
     assert smm.network_of("max", "MAX") == "max" and smm.network_of("maxim", "") is None
     assert smm.network_of("youtube", "YouTube") == "youtube" and smm.network_of("zen", "Дзен") == "dzen"
+
+
+def test_telegram_retries_and_proxy():
+    """t.me не ответил — запрос повторяется; все попытки неудачны — понятная ошибка с подсказкой про прокси."""
+    calls = []
+
+    def flaky(url, params):
+        calls.append(url)
+        if len(calls) < 3:
+            raise telegram.requests.ConnectionError("нет связи")
+        return Resp(text=PAGE, url=url)
+
+    client = telegram.TelegramClient(session=Http(flaky), pause=0)
+    assert client.channel("oldostextile").followers == 1234 and len(calls) == 3
+
+    def down(url, params):
+        raise telegram.requests.ConnectionError("нет связи")
+
+    with pytest.raises(SocialError, match="3 попытки; t.me бывает недоступен.*TELEGRAM_PROXY"):
+        telegram.TelegramClient(session=Http(down), pause=0).channel("oldostextile")
+    via = telegram.TelegramClient(proxy="socks5h://host.docker.internal:10808")
+    assert via.session.proxies["https"] == "socks5h://host.docker.internal:10808"
+
+
+@needs_db
+def test_failed_network_is_retried_without_waiting_a_day():
+    with db.connect(TEST_DATABASE_URL) as conn:
+        conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+        db.apply_schema(conn)
+        s = settings_with(max_token="", vk_token="", youtube_api_key="", dzen_channels=())
+        conn.execute("""INSERT INTO smm_accounts (network, account_id, title, followers, checked_at, error, error_at) VALUES
+            ('telegram', 'oldostextile', 'Олдос', 867, now() - interval '20 hours', 'Telegram: нет соединения',
+             now() - interval '3 hours')""")
+        assert smm.failed_networks(conn) == {"telegram"}
+        done = smm.retry_failed(conn, s, date(2026, 12, 2), log=lambda _: None,
+                                clients={"telegram": lambda: FakeNet("telegram", 870, [post("1", 30, 50)])})
+        assert done == {"telegram"}
+        assert conn.execute("SELECT followers, error FROM smm_accounts").fetchone() == (870, None)
+        assert smm.failed_networks(conn) == set()
+        # свежая ошибка (меньше 2 часов) — ещё не повторяем
+        conn.execute("UPDATE smm_accounts SET error = 'x', error_at = now() - interval '10 minutes'")
+        assert smm.failed_networks(conn) == set()
