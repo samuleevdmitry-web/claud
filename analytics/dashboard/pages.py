@@ -1629,8 +1629,34 @@ def email_data(conn: psycopg.Connection, settings: Settings, f: Filters) -> dict
     lists = safe("Списки получателей", lists_part) if primary and campaigns else None
     items_info = safe("Позиции рассылок", lambda: q.has_mailing_items(conn)) if primary else None
     items = safe("Рассылки и покупки товаров из них", items_part) if items_info else None
+
+    def carry_part():
+        """Покупки этого месяца по рассылкам прошлого (в пределах окна): письмо ушло в октябре, заказ — в ноябре."""
+        start = f.month - timedelta(days=q.ITEM_WINDOW_DAYS)
+        prev_mailings = [m for m in q.mailings_with_items(conn, shift_month(f.month, -1)) if m["day"] >= start]
+        if not prev_mailings:
+            return None
+        matched = ins.match_campaigns(prev_mailings, q.campaigns_near(conn, shift_month(f.month, -1)))
+        mapping = [(m, d, c["campaign_id"]) for (m, d), cs in matched.items() for c in cs]
+        rows = [o for o in q.mail_item_orders(conn, [(m["mailing"], m["day"]) for m in prev_mailings], mapping)
+                if o["order_date"] >= f.month]
+        if not rows:
+            return None
+        by: dict[tuple, dict] = {}
+        for o in rows:
+            by.setdefault((o["mailing"], o["day"]), {"mailing": o["mailing"], "day": o["day"], "orders": set(),
+                                                     "amount": 0.0})
+            by[(o["mailing"], o["day"])]["orders"].add(o["order_no"])
+            by[(o["mailing"], o["day"])]["amount"] += float(o["amount"] or 0)
+        got = [o for o in rows if (o["level"] or 0) >= 1]
+        return {"orders": len({o["order_no"] for o in rows}), "amount": sum(float(o["amount"] or 0) for o in rows),
+                "received": len({o["order_no"] for o in got}), "prev_month": shift_month(f.month, -1),
+                "mailings": sorted(({**v, "orders": len(v["orders"])} for v in by.values()),
+                                   key=lambda x: -x["amount"])}
+
+    carry = safe("Покупки по рассылкам прошлого месяца", carry_part) if items_info else None
     return {"stats": s, "prev": prev, "campaigns": campaigns, "base_info": base_info, "mail": mail,
-            "items": items, "items_info": items_info, "item_window": q.ITEM_WINDOW_DAYS,
+            "items": items, "items_info": items_info, "item_window": q.ITEM_WINDOW_DAYS, "items_carry": carry,
             "lists": lists, "email_lists": settings.email_lists,
             "orders_coverage": coverage, "delivery_ready": delivery_ready, "window": q.WINDOW_DAYS}
 

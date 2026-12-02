@@ -377,10 +377,12 @@ def save_crm_file(conn: psycopg.Connection, sha: str, file_name: str, parsed, ve
                 for x in items:
                     key = (x.mailing, x.mailing_date or dates.get(x.mailing), x.item, item_norm(x.item))
                     rows[key] = rows.get(key, True) and x.possible
-                cur.execute("DELETE FROM mailing_items WHERE mailing = ANY (%s)", (sorted({x.mailing for x in items}),))
-                cur.executemany("INSERT INTO mailing_items (mailing, mailing_date, item, item_norm, possible)"
-                                " VALUES (%s, %s, %s, %s, %s)",
-                                sorted(((*k, v) for k, v in rows.items()), key=lambda r: (r[0], str(r[1]), r[3])))
+                # файл заменяет свои строки; позиции той же рассылки из других файлов остаются (складываются)
+                cur.execute("DELETE FROM mailing_items WHERE source = %s OR (source IS NULL AND mailing = ANY (%s))",
+                            (sha, sorted({x.mailing for x in items})))
+                cur.executemany("INSERT INTO mailing_items (mailing, mailing_date, item, item_norm, possible, source)"
+                                " VALUES (%s, %s, %s, %s, %s, %s)",
+                                sorted(((*k, v, sha) for k, v in rows.items()), key=lambda r: (r[0], str(r[1]), r[3])))
         elif kind == "forms":
             cur.execute("DELETE FROM crm_form_leads WHERE month = %s", (month,))
             cur.executemany(

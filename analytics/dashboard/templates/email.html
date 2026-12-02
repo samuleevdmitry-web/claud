@@ -119,6 +119,14 @@
     покупает такой товар, доля у получателей выше и без письма. * — получателей меньше 200, оценка ненадёжна.
     {% if items_info.undated %}В файле {{ items_info.undated }} позиций без даты рассылки — они не учтены.{% endif %}</p>
   {% endif %}
+  {% if items_carry %}
+  <p class="note"><strong>Покупки за {{ f.month|month|lower }} по рассылкам прошлого месяца
+    ({{ items_carry.prev_month|month|lower }}):</strong>
+    {{ items_carry.orders|plural('заказ', 'заказа', 'заказов') }} на {{ items_carry.amount|int }} ₽, из них клиент получил это
+    письмо — {{ items_carry.received|int }}. По рассылкам:
+    {% for m in items_carry.mailings[:6] %}«{{ m.mailing }}» {{ m.day.strftime('%d.%m') }} — {{ m.orders|int }} · {{ m.amount|int }} ₽{% if not loop.last %}; {% endif %}{% endfor %}{% if items_carry.mailings|length > 6 %} и ещё {{ items_carry.mailings|length - 6 }}{% endif %}.
+    Подробно — на странице за {{ items_carry.prev_month|month|lower }}.</p>
+  {% endif %}
 </div>
 {% endguard %}
 

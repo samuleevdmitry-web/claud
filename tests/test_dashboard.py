@@ -521,6 +521,54 @@ def test_upload_page(client, tmp_path, monkeypatch):
 
 
 @needs_db
+def test_lagged_mailing_marks_find_the_letter(client, tmp_path):
+    """Отметка «— Заказ через N дней после рассылки»: рассылка октябрьская, письмо UniSender находится по её дате,
+    ноябрьская покупка видна в октябре и строкой «покупки по рассылкам прошлого месяца» в ноябре."""
+    from analytics import privacy
+    from analytics.config import load_settings
+    from analytics.dashboard import pages
+    from analytics.sources.unisender import (
+        Contact,
+        Delivery,
+        parse_campaign,
+        parse_stats,
+    )
+    from analytics.sync import import_crm_folder
+    from tests.test_crm import sheet_file
+
+    oct_, nov = date(2026, 10, 1), date(2026, 11, 1)
+    sheet_file(tmp_path / "orders.xlsx", [
+        ["Дата", "Клиент", "Номер", "Сумма", "Номенклатура, артикул", "Рассылка", "Электронная почта"],
+        ["03.11.2026", "ООО А", "N-1", 1000, "Бифлекс черный", "Бифлекс НИГРИТА — Заказ через 11 дней после рассылки", "a@x.ru"],
+        ["05.11.2026", "ООО Б", "N-2", 2000, "Бифлекс синий", "Бифлекс НИГРИТА — Заказ через 13 дней после рассылки", "b@x.ru"]])
+    h = privacy.email_hash
+    with db.connect(TEST_DATABASE_URL) as conn:
+        data = {("month", "total"): [(m, [], [1000, 800, 2500, 20.0, 2.5, 150.0], {}) for m in (oct_, nov)]}
+        sync_metrika(conn, FakeMetrikaClient([], data), 42, frozenset(), "lastsign", since=oct_,
+                     until=date(2026, 11, 30), today=date(2026, 12, 1), log=lambda _: None)
+        import_crm_folder(conn, tmp_path, log=lambda _: None)
+        campaigns = [parse_campaign({"id": 301, "start_time": "2026-10-23 10:00:00", "list_id": 1,
+                                     "subject": "Бифлекс НИГРИТА — новые цвета"}),
+                     parse_campaign({"id": 302, "start_time": "2026-11-03 10:00:00", "list_id": 1, "subject": "Другое"})]
+        db.save_unisender(conn, {1: "Оптовики"}, campaigns, [parse_stats(c.campaign_id, {}) for c in campaigns])
+        db.replace_email_base(conn, [Contact(h(e), None, "active", (1,)) for e in ("a@x.ru", "b@x.ru", "c@x.ru")])
+        db.save_recipients(conn, 301, [Delivery(h("a@x.ru"), "ok_read", 2), Delivery(h("c@x.ru"), "ok_delivered", 1)], [])
+        f_oct = pages.resolve_filters(conn, load_settings(), 42, "2026-10", None, date(2026, 12, 2))
+        f_nov = pages.resolve_filters(conn, load_settings(), 42, "2026-11", None, date(2026, 12, 2))
+        oct_items = pages.email_data(conn, load_settings(), f_oct)["items"]
+        nov_data = pages.email_data(conn, load_settings(), f_nov)
+    (row,) = oct_items["rows"]
+    assert (row["mailing"], row["day"]) == ("Бифлекс НИГРИТА", date(2026, 10, 23))
+    assert [c["campaign_id"] for c in row["campaigns"]] == [301]
+    assert (row["bought"]["orders"], row["received"]["orders"], row["opened_buyers"]["orders"]) == (2, 1, 1)
+    assert nov_data["items"] is None or not nov_data["items"]["rows"]  # ноябрьских рассылок нет
+    carry = nov_data["items_carry"]
+    assert (carry["orders"], carry["amount"], carry["received"]) == (2, 3000.0, 1)
+    page = client.get("/email", params={"month": "2026-11"}).text
+    assert "по рассылкам прошлого месяца" in page and "«Бифлекс НИГРИТА» 23.10" in page
+
+
+@needs_db
 def test_monthly_report_file(client, tmp_path, monkeypatch):
     aug, sep = date(2026, 8, 1), date(2026, 9, 1)
     data = {("month", "total"): [(aug, [], [1000, 800, 2500, 20.0, 2.5, 150.0], {1: (10, 9)}),

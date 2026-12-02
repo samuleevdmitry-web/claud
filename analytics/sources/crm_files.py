@@ -17,7 +17,7 @@ import hashlib
 import re
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from analytics import privacy
@@ -43,7 +43,8 @@ KIND_NAMES = {"forms": "лиды с сайта (формы)", "calls": "вход
 # 11 — выгрузки лидов Б24 (ID, стадия, источник, дата создания) — лиды для воронки; ИНН из реквизитов компаний;
 #      «Сумма отгрузки» заказов; дата рассылки — из названия или по первому заказу с отметкой.
 # 12 — «Возможная рассылка (проверить цвет)»: номенклатура тоже из рассылки (цвет не сверен) — в расчёт e-mail.
-PARSER_VERSION = 12
+# 13 — «Название — Заказ через N дней после рассылки»: название без хвоста, дата рассылки = дата заказа − N дней.
+PARSER_VERSION = 13
 
 
 class CrmFileError(Exception):
@@ -582,6 +583,21 @@ class MailingItem:
 
 YES = {"да", "+", "1", "x", "х", "v", "true", "yes", "возможно", "проверить"}
 
+# «… — Заказ через 11 дней после рассылки», «Заказ в день рассылки», «Заказ за 2 дня до рассылки»
+_LAG = re.compile(r"[\s—–\-,;:(]*заказ\s+(?:через\s+(\d+)\s*(?:дн|сут)\S*\s+после\s+рассылки|в\s+день\s+рассылки"
+                  r"|за\s+(\d+)\s*(?:дн|сут)\S*\s+до\s+рассылки)[\s.)]*", re.IGNORECASE)
+
+
+def split_mailing(text: str) -> tuple[str, int | None]:
+    """Отметка рассылки → (название рассылки, через сколько дней после неё сделан заказ). Хвост «Заказ через N дней
+    после рассылки» в названии делал бы из каждого заказа отдельную рассылку."""
+    m = _LAG.search(text or "")
+    if not m:
+        return (text or "").strip(), None
+    name = (text[:m.start()] + " " + text[m.end():]).strip(" —–-,;:")
+    lag = int(m.group(1)) if m.group(1) else (-int(m.group(2)) if m.group(2) else 0)
+    return " ".join(name.split()) or text.strip(), lag
+
 
 def _mailing_names(row, cols, cell) -> list[tuple[str, bool]]:
     """Рассылки строки: из «Рассылки» и из «Возможной рассылки». В «Возможной» вместо названия бывает отметка «да» —
@@ -614,6 +630,9 @@ def _parse_order_sheet(rows: list[tuple], header_row: int, cols: dict[str, int])
     lines: list[OrderLine] = []
     mailing_items: set[MailingItem] = set()
     first_order: dict[str, date] = {}  # рассылка → первый заказ с её отметкой (если даты рассылки нет)
+    stated_dates: dict[str, Counter] = {}  # дата рассылки из колонки или названия
+    lag_dates: dict[str, Counter] = {}     # дата заказа − «через N дней после рассылки»
+    marks: list[tuple[str, str, bool]] = []
     count = 0
     for row in rows[header_row + 1:]:
         if not row or all(v in (None, "") for v in row):
@@ -675,10 +694,16 @@ def _parse_order_sheet(rows: list[tuple], header_row: int, cols: dict[str, int])
                 except ValueError:
                     line_value = 0.0
             lines.append(OrderLine(no, item[:300], _text(cell(row, "color")), line_value))
-            for mailing, possible in _mailing_names(row, cols, cell):
+            for mark, possible in _mailing_names(row, cols, cell):
+                mailing, lag = split_mailing(mark)
+                mailing = mailing[:200]
                 sent = _dt(cell(row, "mailing_date"))
-                sent_day = sent.date() if sent else date_in_text(mailing, when.date())
-                mailing_items.add(MailingItem(mailing, sent_day, item[:300], possible))
+                stated = sent.date() if sent else date_in_text(mailing, when.date())
+                if stated:
+                    stated_dates.setdefault(mailing, Counter())[stated] += 1
+                elif lag is not None:
+                    lag_dates.setdefault(mailing, Counter())[when.date() - timedelta(days=lag)] += 1
+                marks.append((mailing, item[:300], possible))
                 first_order[mailing] = min(first_order.get(mailing, when.date()), when.date())
 
     def total(o) -> float:
@@ -690,6 +715,14 @@ def _parse_order_sheet(rows: list[tuple], header_row: int, cols: dict[str, int])
         # одна колонка «Сумма» при построчной выгрузке: разные значения в строках заказа — это суммы строк,
         # одинаковые — сумма заказа, повторённая в каждой строке
         return sum(amounts) if "item" in cols and len(set(amounts)) > 1 else max(amounts)
+
+    def pick(counter: Counter) -> date:  # самая частая дата; при равенстве — ранняя
+        return min(counter, key=lambda d: (-counter[d], d))
+
+    sent_day = {m: pick(c) for m, c in lag_dates.items()} | {m: pick(c) for m, c in stated_dates.items()}
+    mailing_items |= {MailingItem(m, sent_day.get(m), item, possible) for m, item, possible in marks}
+    date_notes = [f"«{m[:60]}» — {sent_day[m]:%d.%m.%Y} (по сроку «заказ через N дней» у {sum(lag_dates[m].values())} "
+                  f"заказов)" for m in sorted(lag_dates, key=lambda x: sent_day[x]) if m not in stated_dates]
 
     def shipped(o) -> float | None:
         v = o["shipped"]
@@ -704,7 +737,7 @@ def _parse_order_sheet(rows: list[tuple], header_row: int, cols: dict[str, int])
               for no, o in acc.items()}
     return {"orders": orders, "lines": lines, "mailing_items": mailing_items, "count": count,
             "totals": "item" not in cols, "columns": _names(rows, header_row, cols), "cols": cols,
-            "first_order": first_order}
+            "first_order": first_order, "date_notes": date_notes}
 
 
 MONTHS_GEN = {"январ": 1, "феврал": 2, "март": 3, "апрел": 4, "ма": 5, "июн": 6, "июл": 7, "август": 8,
@@ -756,7 +789,8 @@ def _parse_mailing_sheet(rows: list[tuple], header_row: int, cols: dict[str, int
         item = _text(get(row, "item"))
         if not item:
             continue
-        for mailing, possible in _mailing_names(row, cols, get):
+        for mark, possible in _mailing_names(row, cols, get):
+            mailing = split_mailing(mark)[0][:200]
             sent = _dt(get(row, "mailing_date"))
             out.add(MailingItem(mailing, sent.date() if sent else date_in_text(mailing), item[:300], possible))
     return out
@@ -872,6 +906,10 @@ def _parse_orders_workbook(sheets: dict[str, list[tuple]]) -> CrmFile | None:
     for part in parts:
         for mailing, day in part.get("first_order", {}).items():
             first[mailing] = min(first.get(mailing, day), day)
+    lag_notes = [n for part in parts for n in part.get("date_notes", [])]
+    if lag_notes:
+        info.append("дата рассылки — дата заказа минус «через N дней»: " + "; ".join(lag_notes[:12])
+                    + (f" и ещё {len(lag_notes) - 12}" if len(lag_notes) > 12 else ""))
     dated = {x.mailing for x in items if x.mailing_date}
     guessed = {m: first[m] for m in {x.mailing for x in items} - dated if m in first}
     if guessed:

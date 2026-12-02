@@ -544,3 +544,35 @@ def test_possible_mailing_column():
                    ("Рассылка 03.11 Лён", date(2026, 11, 3), "Лён серый", True),
                    ("Рассылка 05.11 Сатин", date(2026, 11, 5), "Сатин", False)]
     assert part["first_order"]["Возможная рассылка"] == date(2026, 11, 9)
+
+
+def test_mailing_mark_with_order_lag():
+    """«Бифлекс НИГРИТА — Заказ через 11 дней после рассылки»: рассылка одна, дата — дата заказа минус 11 дней."""
+    assert crm_files.split_mailing("Бифлекс НИГРИТА — Заказ через 11 дней после рассылки") == ("Бифлекс НИГРИТА", 11)
+    assert crm_files.split_mailing("ПВХ Polystar-HL Г1 650 г/м² — Заказ через 34 дня после рассылки")[1] == 34
+    assert crm_files.split_mailing("Акция — заказ в день рассылки") == ("Акция", 0)
+    assert crm_files.split_mailing("Мембранная ткань ЛОТУС") == ("Мембранная ткань ЛОТУС", None)
+    rows = [["Дата", "Клиент", "Номер", "Сумма", "Номенклатура, артикул", "Рассылка"],
+            ["03.11.2026", "ООО А", "N-1", 100, "Бифлекс черный", "Бифлекс НИГРИТА — Заказ через 11 дней после рассылки"],
+            ["05.11.2026", "ООО Б", "N-2", 200, "Бифлекс синий", "Бифлекс НИГРИТА — Заказ через 13 дней после рассылки"],
+            ["06.11.2026", "ООО В", "N-3", 300, "Бифлекс белый", "Бифлекс НИГРИТА — Заказ через 15 дней после рассылки"],
+            ["02.11.2026", "ООО Г", "N-4", 400, "Катафот", "Акция на световозвращающие материалы — Заказ через 20 дней после рассылки"]]
+    found = crm_files._sheet_kind(rows)
+    part = crm_files._parse_order_sheet(rows, found[1], found[2])
+    got = sorted({(x.mailing, x.mailing_date) for x in part["mailing_items"]})
+    # 03.11 − 11 = 23.10, 05.11 − 13 = 23.10, 06.11 − 15 = 22.10: берётся самая частая дата
+    assert got == [("Акция на световозвращающие материалы", date(2026, 10, 13)), ("Бифлекс НИГРИТА", date(2026, 10, 23))]
+    assert any("«Бифлекс НИГРИТА» — 23.10.2026 (по сроку «заказ через N дней» у 3 заказов)" in x
+               for x in part["date_notes"])
+
+
+@needs_db
+def test_old_suffixed_mailings_are_cleaned(tmp_path):
+    with db.connect(TEST_DATABASE_URL) as conn:
+        conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+        db.apply_schema(conn)
+        conn.execute("INSERT INTO mailing_items (mailing, mailing_date, item, item_norm) VALUES "
+                     "('Бифлекс НИГРИТА — Заказ через 11 дней после рассылки', '2026-11-03', 'x', 'x'), "
+                     "('Мембранная ткань ЛОТУС', '2026-10-21', 'y', 'y')")
+        db.apply_schema(conn)
+        assert conn.execute("SELECT mailing FROM mailing_items").fetchall() == [("Мембранная ткань ЛОТУС",)]
