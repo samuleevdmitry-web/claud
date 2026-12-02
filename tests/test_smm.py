@@ -379,3 +379,25 @@ def test_failed_network_is_retried_without_waiting_a_day():
         # свежая ошибка (меньше 2 часов) — ещё не повторяем
         conn.execute("UPDATE smm_accounts SET error = 'x', error_at = now() - interval '10 minutes'")
         assert smm.failed_networks(conn) == set()
+
+
+@needs_db
+def test_vk_community_key_keeps_followers():
+    """Ключ сообщества: groups.getById работает, а wall.get и stats.get отвечают кодом 5 «method is unavailable with
+    group auth» — это не «ключ не принят»: подписчики сохраняются, в карточке — подсказка про ключ."""
+    def handler(url, params):
+        method = url.rsplit("/", 1)[1]
+        if method == "groups.getById":
+            return Resp(data={"response": {"groups": [{"id": 77, "name": "Олдос", "screen_name": "oldostextile",
+                                                       "members_count": 532}]}})
+        return Resp(data={"error": {"error_code": 5,
+                                    "error_msg": "User authorization failed: method is unavailable with group auth."}})
+
+    with db.connect(TEST_DATABASE_URL) as conn:
+        conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+        db.apply_schema(conn)
+        s = settings_with(telegram_channels=(), max_token="", youtube_api_key="", dzen_channels=())
+        smm.sync(conn, s, date(2026, 12, 1), date(2026, 12, 2), log=lambda _: None,
+                 clients={"vk": lambda: vk.VkClient("group-key", session=Http(handler), pause=0)})
+        row = conn.execute("SELECT followers, error, extra->>'note', extra->>'stats' FROM smm_accounts").fetchone()
+        assert row[0] == 532 and row[1] is None and "ключ сообщества" in row[2] and row[3] == "false"

@@ -60,6 +60,9 @@ class VkClient:
             if code == 6 and attempt < 2:  # слишком много запросов в секунду
                 time.sleep(1.5)
                 continue
+            if code == 5 and "group auth" in str(err.get("error_msg", "")).lower():
+                # ключ сообщества: ключ верный, но этот метод с ним недоступен (часто так у wall.get и stats.get)
+                raise VkError(f"ВКонтакте: {method} недоступен с ключом сообщества", 27)
             if code == 5:
                 raise VkError("ВКонтакте не принял ключ доступа — проверьте VK_TOKEN", code)
             raise VkError(f"ВКонтакте: {err.get('error_msg', 'ошибка')} (код {code}, {method})", code)

@@ -185,8 +185,8 @@ def _sync_account(conn, network, client, ref, key, post_since, since, today) -> 
         except VkError as exc:  # ключ сообщества стену не читает — подписчики всё равно сохраняем
             if exc.code not in NO_STATS:
                 raise
-            posts, note = [], ("Публикации не читаются этим ключом: нужен сервисный ключ приложения ВКонтакте "
-                               "или ключ администратора сообщества")
+            posts, note = [], ("Публикации не читаются этим ключом (ключ сообщества стену часто не читает): "
+                               "нужен сервисный ключ приложения ВКонтакте или ключ администратора сообщества")
         days = client.stats(group_id, since, today)
         acc.extra.update({"group_id": group_id, "stats": days is not None, "note": note})
     elif network == "youtube":
