@@ -138,12 +138,147 @@ def sync(conn: psycopg.Connection, settings: Settings, since: date, today: date,
             except (SocialError, web.WebError) as exc:
                 _error(conn, network, key, str(exc))
                 errors.append(str(exc))
+    if "dzen" in configured(settings) and (only is None or "dzen" in only) and settings.dzen_metrika_counter \
+            and (settings.yandex_token or "dzen_metrika" in factories):
+        key = account_key("dzen", settings.dzen_channels[0])
+        tried += 1
+        try:
+            metrika = factories["dzen_metrika"]() if "dzen_metrika" in factories else _metrika_client(settings)
+            pages = sync_dzen_metrika(conn, metrika, settings.dzen_metrika_counter, key, since, today)
+            log(f"  SMM: Дзен по Метрике (счётчик {settings.dzen_metrika_counter}) — публикаций в отчёте {pages}")
+            conn.execute("UPDATE smm_accounts SET extra = extra - 'metrika_error' WHERE network = 'dzen' AND account_id = %s",
+                         (key,))
+        except Exception as exc:  # noqa: BLE001 — Метрика Дзена не мешает остальным сетям
+            text = str(exc)
+            if "403" in text or "401" in text:
+                text = (f"нет доступа к счётчику {settings.dzen_metrika_counter}: дайте доступ аккаунту, чей токен "
+                        "в .env (Метрика → счётчик → Настройка → Доступы)")
+            conn.execute("""
+                INSERT INTO smm_accounts (network, account_id, title, extra) VALUES ('dzen', %s, %s, %s)
+                ON CONFLICT (network, account_id) DO UPDATE SET extra = smm_accounts.extra || EXCLUDED.extra
+            """, (key, key, Jsonb({"metrika_error": f"Метрика Дзена: {text}"[:400]})))
+            errors.append(f"Метрика Дзена: {text}")
     for e in errors:
         log(f"  SMM: {e}")
     log(f"  SMM: публикаций обновлено {total}" + (f", ошибок {len(errors)}" if errors else ""))
     if tried and len(errors) == tried:
         raise SocialError("; ".join(errors))
     return total
+
+
+# ----- Дзен по счётчику Метрики -----
+
+DZEN_PAGE_MONTHS = 3  # публикации месяца — за последние 3 месяца при каждом сборе, при первом — за год
+
+
+def _metrika_client(settings: Settings):
+    from analytics.sources.metrika import MetrikaClient
+
+    return MetrikaClient(settings.yandex_token)
+
+
+def _month_end(m: date) -> date:
+    return (m.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+
+
+def page_kind(url: str) -> str:
+    """Что за страница Дзена по адресу: статья, видео, пост или страница канала."""
+    u = url.lower()
+    if "/a/" in u:
+        return "статья"
+    if "/video/" in u or "/shorts/" in u:
+        return "видео"
+    if "/b/" in u:
+        return "пост"
+    return "канал"
+
+
+def sync_dzen_metrika(conn: psycopg.Connection, client, counter: int, account: str, since: date, today: date) -> int:
+    """Счётчик Метрики канала Дзена: по дням (просмотры, посетители), по месяцам (визиты, посетители, просмотры, время)
+    и публикации месяца. Возвращает, сколько строк публикаций загружено."""
+    start = max(since, today - timedelta(days=730))
+    first = not conn.execute("SELECT 1 FROM smm_monthly WHERE network = 'dzen' AND account_id = %s LIMIT 1",
+                             (account,)).fetchone()
+    rep = client.report(counter, ["ym:s:users", "ym:s:pageviews"], ["ym:s:date"], start, today)
+    days = []
+    for r in rep.rows:
+        try:
+            day = date.fromisoformat(r["dimensions"][0]["name"][:10])
+        except (KeyError, ValueError, TypeError):
+            continue
+        users, views = (int(v or 0) for v in r["metrics"][:2])
+        days.append(Day(day=day, visitors=users, views=views))
+    rep = client.report(counter, ["ym:s:visits", "ym:s:users", "ym:s:pageviews", "ym:s:avgVisitDurationSeconds"],
+                        ["ym:s:startOfMonth"], start.replace(day=1), today)
+    months = []
+    for r in rep.rows:
+        try:
+            m = date.fromisoformat(r["dimensions"][0]["name"][:10]).replace(day=1)
+        except (KeyError, ValueError, TypeError):
+            continue
+        visits, users, views, duration = r["metrics"][:4]
+        months.append((m, int(visits or 0), int(users or 0), int(views or 0), float(duration or 0)))
+    page_rows = []
+    m = today.replace(day=1)
+    for _ in range(12 if first else DZEN_PAGE_MONTHS):
+        if m < start.replace(day=1):
+            break
+        rep = client.report(counter, ["ym:pv:pageviews", "ym:pv:users"], ["ym:pv:URLPath", "ym:pv:title"], m,
+                            min(_month_end(m), today), top=100)
+        for r in rep.rows:
+            url = (r["dimensions"][0].get("name") or "").strip()
+            if url:
+                page_rows.append((m, url[:500], (r["dimensions"][1].get("name") or "")[:300],
+                                  int(r["metrics"][0] or 0), int(r["metrics"][1] or 0)))
+        m = (m - timedelta(days=1)).replace(day=1)
+    with conn.transaction():
+        conn.execute("""INSERT INTO smm_accounts (network, account_id, title, url) VALUES ('dzen', %s, %s, %s)
+                        ON CONFLICT DO NOTHING""", (account, account, f"https://dzen.ru/{account}"))
+        save_days(conn, "dzen", account, days)
+        conn.cursor().executemany("""
+            INSERT INTO smm_monthly (network, account_id, month, visits, users, pageviews, avg_duration)
+            VALUES ('dzen', %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (network, account_id, month) DO UPDATE SET visits = EXCLUDED.visits, users = EXCLUDED.users,
+                pageviews = EXCLUDED.pageviews, avg_duration = EXCLUDED.avg_duration
+        """, [(account, *row) for row in months])
+        for month in sorted({r[0] for r in page_rows}):
+            conn.execute("DELETE FROM smm_pages WHERE network = 'dzen' AND account_id = %s AND month = %s", (account, month))
+        merged: dict[tuple, list] = {}
+        for month, url, title, views, users in page_rows:  # один адрес с разными заголовками — одной строкой
+            acc = merged.setdefault((month, url), [title, 0, 0])
+            acc[1] += views
+            acc[2] += users
+            acc[0] = acc[0] or title
+        conn.cursor().executemany("""
+            INSERT INTO smm_pages (network, account_id, month, url, title, pageviews, users)
+            VALUES ('dzen', %s, %s, %s, %s, %s, %s)
+        """, [(account, month, url, title, views, users) for (month, url), (title, views, users) in merged.items()])
+    return len(merged)
+
+
+def metrika_month(conn: psycopg.Connection, network: str, account: str, month: date) -> dict | None:
+    rows = _rows(conn, "SELECT * FROM smm_monthly WHERE network = %s AND account_id = %s AND month = %s",
+                 (network, account, month))
+    return rows[0] if rows else None
+
+
+def top_pages(conn: psycopg.Connection, network: str, account: str, month: date, limit: int = 10) -> list[dict]:
+    rows = _rows(conn, """
+        SELECT url, title, pageviews, users FROM smm_pages
+        WHERE network = %s AND account_id = %s AND month = %s ORDER BY pageviews DESC, url LIMIT %s
+    """, (network, account, month, limit))
+    for r in rows:
+        r["kind"] = page_kind(r["url"])
+        r["link"] = r["url"] if r["url"].startswith("http") else f"https://dzen.ru{r['url']}"
+    return rows
+
+
+def set_followers(conn: psycopg.Connection, network: str, account: str, value: int, today: date) -> None:
+    """Подписчики, введённые вручную (Дзен не показывает их ни в API, ни в Метрике): снимок на сегодня."""
+    with conn.transaction():
+        conn.execute("UPDATE smm_accounts SET followers = %s, extra = extra || '{\"manual_followers\": true}' "
+                     "WHERE network = %s AND account_id = %s", (value, network, account))
+        save_days(conn, network, account, [Day(day=today, followers=value)])
 
 
 RETRY_EVERY_HOURS = 2
@@ -474,6 +609,9 @@ def metric(kind: str, network: str | None = None) -> Callable:
         if kind == "followers":
             values = [v for (n, _), v in followers_on(conn, d2).items() if network in (None, n)]
             return sum(values) if values else None
+        if kind == "dzen_pageviews":
+            return conn.execute("SELECT sum(pageviews) FROM smm_monthly WHERE network = 'dzen' AND month BETWEEN %s AND %s",
+                                (d1.replace(day=1), d2)).fetchone()[0]
         if not conn.execute("SELECT 1 FROM smm_posts WHERE %s::text IS NULL OR network = %s LIMIT 1",
                             (network, network)).fetchone():
             return None

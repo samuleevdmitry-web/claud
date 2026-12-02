@@ -52,6 +52,7 @@ class Settings:
     youtube_api_key: str = ""
     youtube_channels: tuple[str, ...] = ()
     dzen_channels: tuple[str, ...] = ()
+    dzen_metrika_counter: int | None = None  # счётчик Метрики, привязанный к каналу Дзена
 
 
 def _list(name: str) -> tuple[str, ...]:
@@ -100,7 +101,16 @@ def load_settings() -> Settings:
         youtube_api_key=os.environ.get("YOUTUBE_API_KEY", "").strip(),
         youtube_channels=_list_or("YOUTUBE_CHANNELS", ("@osoldos6388",)),
         dzen_channels=_list_or("DZEN_CHANNELS", ("oldos_textile",)),
+        dzen_metrika_counter=_counter_or("DZEN_METRIKA_COUNTER", 93731401),
     )
+
+
+def _counter_or(name: str, default: int) -> int | None:
+    """Номер счётчика; переменной нет — default, пустая — нет счётчика."""
+    if name not in os.environ:
+        return default
+    value = os.environ[name].strip()
+    return int(value) if value.isdigit() else None
 
 
 def _list_or(name: str, default: tuple[str, ...]) -> tuple[str, ...]:

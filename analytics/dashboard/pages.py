@@ -1485,7 +1485,8 @@ def month_checklist(conn: psycopg.Connection, month: date) -> list[dict]:
 
 
 SMM_MESSAGES = {"requested": "Обновление запрошено: сборщик заберёт данные соцсетей в течение 15 минут.",
-                "busy": "Обновление уже ждёт сборщика."}
+                "busy": "Обновление уже ждёт сборщика.", "followers": "Подписчики сохранены на сегодня.",
+                "bad_followers": "Подписчики — целое число, например 1250."}
 
 
 def smm_page(conn: psycopg.Connection, settings: Settings, f: Filters, params: dict | None = None) -> dict:
@@ -1503,7 +1504,9 @@ def smm_page(conn: psycopg.Connection, settings: Settings, f: Filters, params: d
         key = (a["network"], a["account_id"])
         site = traffic.get((d1, a["network"])) if a["network"] not in shown else None
         shown.add(a["network"])
-        cards.append({**a, "label": smm.NETWORKS.get(a["network"], a["network"]),
+        metrika = smm.metrika_month(conn, a["network"], a["account_id"], d1) if a["network"] == "dzen" else None
+        pages = smm.top_pages(conn, a["network"], a["account_id"], d1) if metrika else []
+        cards.append({**a, "label": smm.NETWORKS.get(a["network"], a["network"]), "metrika": metrika, "pages": pages,
                       "f": {"end": None, "change": None, "since": None, **(change.get(key) or {})},
                       "s": {**dict.fromkeys(("posts", "views", "avg_views", "er", "reach", "visitors", "subscribed",
                                              "unsubscribed", "reach_days")), **(stats.get(key) or {})},
@@ -1554,8 +1557,16 @@ def smm_page(conn: psycopg.Connection, settings: Settings, f: Filters, params: d
 
 def smm_action(conn: psycopg.Connection, settings: Settings, f: Filters,
                form: dict[str, list[str]]) -> tuple[str, int, str, dict]:
-    if (form.get("action") or [""])[0] == "refresh":
+    action = (form.get("action") or [""])[0]
+    if action == "refresh":
         return ("requested" if smm.request(conn) else "busy"), 0, "", {}
+    if action == "followers":
+        value = (form.get("followers") or [""])[0].replace(" ", "").replace("\xa0", "")
+        network, account = (form.get("network") or [""])[0], (form.get("account") or [""])[0]
+        if not value.isdigit() or network not in smm.NETWORKS or not account:
+            return "bad_followers", 0, "", {}
+        smm.set_followers(conn, network, account, int(value), f.today)
+        return "followers", 0, "", {}
     return "", 0, "", {}
 
 

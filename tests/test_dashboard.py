@@ -569,6 +569,31 @@ def test_lagged_mailing_marks_find_the_letter(client, tmp_path):
 
 
 @needs_db
+def test_smm_dzen_card_metrika_and_manual_followers(client, monkeypatch):
+    from analytics import smm
+    from tests.test_smm import FakeMetrika, FakeNet, settings_with
+
+    nov = date(2026, 11, 1)
+    with db.connect(TEST_DATABASE_URL) as conn:
+        sync_metrika(conn, FakeMetrikaClient([], {("month", "total"): [(nov, [], [1000, 800, 2500, 20.0, 2.5, 150.0], {})]}),
+                     42, frozenset(), "lastsign", since=nov, until=date(2026, 11, 30), today=date(2026, 12, 1),
+                     log=lambda _: None)
+        s = settings_with(telegram_channels=(), max_token="", vk_token="", youtube_api_key="", dzen_metrika_counter=1)
+        smm.sync(conn, s, nov, date(2026, 12, 2), log=lambda _: None,
+                 clients={"dzen": lambda: FakeNet("dzen", None, []), "dzen_metrika": lambda: FakeMetrika()})
+    text = client.get("/smm", params={"month": "2026-11"}).text
+    assert "Метрика канала за месяц" in text and "Как выбрать ткань" in text and "Подписчиков сейчас" in text
+    sent = client.post("/smm/action", data={"site": "42", "action": "followers", "network": "dzen",
+                                            "account": "oldos_textile", "followers": "1 250"}, follow_redirects=False)
+    assert "msg=followers" in sent.headers["location"]
+    with db.connect(TEST_DATABASE_URL) as conn:
+        assert conn.execute("SELECT followers FROM smm_accounts WHERE network = 'dzen'").fetchone() == (1250,)
+    bad = client.post("/smm/action", data={"site": "42", "action": "followers", "network": "dzen",
+                                           "account": "oldos_textile", "followers": "много"}, follow_redirects=False)
+    assert "msg=bad_followers" in bad.headers["location"]
+
+
+@needs_db
 def test_monthly_report_file(client, tmp_path, monkeypatch):
     aug, sep = date(2026, 8, 1), date(2026, 9, 1)
     data = {("month", "total"): [(aug, [], [1000, 800, 2500, 20.0, 2.5, 150.0], {1: (10, 9)}),

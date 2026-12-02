@@ -253,7 +253,7 @@ def post(pid, day, views, likes=None):
 def settings_with(**kw):
     base = {"telegram_channels": ("oldostextile",), "max_token": "t", "max_channels": (), "vk_token": "v",
             "vk_groups": ("oldostextile",), "youtube_api_key": "k", "youtube_channels": ("@osoldos6388",),
-            "dzen_channels": ("oldos_textile",)}
+            "dzen_channels": ("oldos_textile",), "dzen_metrika_counter": None}
     return dataclasses.replace(load_settings(), **{**base, **kw})
 
 
@@ -401,3 +401,50 @@ def test_vk_community_key_keeps_followers():
                  clients={"vk": lambda: vk.VkClient("group-key", session=Http(handler), pause=0)})
         row = conn.execute("SELECT followers, error, extra->>'note', extra->>'stats' FROM smm_accounts").fetchone()
         assert row[0] == 532 and row[1] is None and "ключ сообщества" in row[2] and row[3] == "false"
+
+
+class FakeMetrika:
+    """Метрика канала Дзена: по дням, по месяцам и страницы месяца."""
+
+    def __init__(self, fail=None):
+        self.fail, self.calls = fail, []
+
+    def report(self, counter, metrics, dimensions, d1, d2, filters=None, top=None, accuracy="full"):
+        from analytics.sources.metrika import MetrikaError, Report
+
+        self.calls.append((dimensions[0], d1, d2))
+        if self.fail:
+            raise MetrikaError(self.fail)
+        if dimensions == ["ym:s:date"]:
+            return Report([{"dimensions": [{"name": "2026-11-20"}], "metrics": [40, 90]}], False)
+        if dimensions == ["ym:s:startOfMonth"]:
+            return Report([{"dimensions": [{"name": "2026-11-01"}], "metrics": [300, 250, 900, 75.5]}], False)
+        if d1.month != 11:
+            return Report([], False)
+        return Report([{"dimensions": [{"name": "/a/abc"}, {"name": "Как выбрать ткань"}], "metrics": [500, 400]},
+                       {"dimensions": [{"name": "/oldos_textile"}, {"name": "Олдос"}], "metrics": [200, 150]}], False)
+
+
+@needs_db
+def test_dzen_from_metrika_counter_and_manual_followers():
+    with db.connect(TEST_DATABASE_URL) as conn:
+        conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+        db.apply_schema(conn)
+        s = settings_with(telegram_channels=(), max_token="", vk_token="", youtube_api_key="", dzen_metrika_counter=93731401)
+        smm.sync(conn, s, date(2026, 11, 1), date(2026, 12, 2), log=lambda _: None,
+                 clients={"dzen": lambda: FakeNet("dzen", None, []), "dzen_metrika": lambda: FakeMetrika()})
+        m = smm.metrika_month(conn, "dzen", "oldos_textile", date(2026, 11, 1))
+        assert (m["visits"], m["users"], m["pageviews"]) == (300, 250, 900)
+        pages = smm.top_pages(conn, "dzen", "oldos_textile", date(2026, 11, 1))
+        assert [(p["url"], p["kind"], p["pageviews"]) for p in pages] == [("/a/abc", "статья", 500), ("/oldos_textile", "канал", 200)]
+        assert pages[0]["link"] == "https://dzen.ru/a/abc"
+        assert conn.execute("SELECT views, visitors FROM smm_daily WHERE network = 'dzen' AND day = '2026-11-20'").fetchone() == (90, 40)
+        assert strategy.METRICS["smm_dzen_views"].compute(conn, {}, date(2026, 10, 1), date(2026, 12, 31)) == 900
+        # подписчиков Дзен не отдаёт — вводятся вручную, снимок на сегодня
+        smm.set_followers(conn, "dzen", "oldos_textile", 417, date(2026, 12, 2))
+        assert smm.followers_on(conn, date(2026, 12, 2))[("dzen", "oldos_textile")] == 417
+        # нет доступа к счётчику — понятная подсказка в карточке, остальное не ломается
+        smm.sync(conn, s, date(2026, 12, 1), date(2026, 12, 2), log=lambda _: None,
+                 clients={"dzen": lambda: FakeNet("dzen", None, []), "dzen_metrika": lambda: FakeMetrika("HTTP 403: Access denied")})
+        note = conn.execute("SELECT extra->>'metrika_error' FROM smm_accounts WHERE network = 'dzen'").fetchone()[0]
+        assert "нет доступа к счётчику 93731401" in note

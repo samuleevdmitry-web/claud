@@ -165,6 +165,8 @@ METRICS: dict[str, Metric] = {
     **{f"smm_followers_{n}": Metric(f"Подписчики: {label}", "подписчиков", "up", smm.metric("followers", n),
                                     "SMM: на конец квартала.") for n, label in smm.NETWORKS.items()},
     "smm_posts": Metric("Публикаций в соцсетях", "публикаций", "up", smm.metric("posts"), "SMM: все сети."),
+    "smm_dzen_views": Metric("Дзен: просмотры", "просмотров", "up", smm.metric("dzen_pageviews"),
+                             "Метрика канала Дзена: просмотры страниц канала и публикаций за квартал."),
     "smm_views": Metric("Просмотры публикаций в соцсетях", "просмотров", "up", smm.metric("views"),
                         "SMM: просмотры публикаций, вышедших в квартале."),
     "smm_visits": Metric("Переходы на сайт из соцсетей", "визитов", "up", smm.metric("visits"),

@@ -49,6 +49,7 @@
     {% elif c.error %}<p class="small bad">{{ c.error }}{% if c.error_at %} <span class="muted">({{ c.error_at|local }})</span>{% endif %}</p>{% endif %}
     <div class="smm-num">{{ c.f.end|int }} <span class="muted small">подписчиков{% if c.f.end is none and c.followers is not none %} на конец месяца — снимков ещё нет (сейчас {{ c.followers|int }}){% endif %}</span></div>
     <div class="small muted">{% if c.f.change is not none %}{{ signed(c.f.change) }} {{ 'с ' ~ c.f.since.strftime('%d.%m') if c.f.since else 'за месяц' }}{% else %}прирост — со второго снимка{% endif %}{% if c.checked_at %} · проверено {{ c.checked_at|local }}{% endif %}</div>
+    {% if not (c.metrika and not c.s.posts) %}
     <table class="smm-table">
       <tbody>
         <tr><td>Публикаций за месяц</td><td class="num">{{ (c.s.posts or 0)|int }}</td></tr>
@@ -63,9 +64,33 @@
         {% if c.site %}<tr><td>Переходы на сайт · заявки</td><td class="num">{{ c.site.visits|int }} · {{ c.site.leads|int }}</td></tr>{% endif %}
       </tbody>
     </table>
+    {% elif c.site %}<div class="small">Переходы на сайт · заявки: {{ c.site.visits|int }} · {{ c.site.leads|int }}</div>{% endif %}
     {% if c.extra.note %}<p class="small warn">{{ c.extra.note }}</p>{% endif %}
     {% if c.network == 'vk' and c.extra.stats is defined and not c.extra.stats %}<p class="note">Охват и посетители — с ключом администратора сообщества (право «статистика»).</p>{% endif %}
-    {% if c.network == 'dzen' %}<p class="note">Публикации Дзена — из выгрузок Дзен Студии в папке imports/dzen.</p>{% endif %}
+    {% if c.network == 'dzen' %}
+      {% if c.extra.metrika_error %}<p class="small warn">{{ c.extra.metrika_error }}</p>{% endif %}
+      {% if c.metrika %}
+      <div class="small"><strong>Метрика канала за месяц:</strong> визитов {{ c.metrika.visits|int }}, посетителей
+        {{ c.metrika.users|int }}, просмотров {{ c.metrika.pageviews|int }}{% if c.metrika.avg_duration %}, время на визит
+        {{ c.metrika.avg_duration|duration }}{% endif %}</div>
+      {% if c.pages %}
+      <details class="small"><summary>Публикации по просмотрам ({{ c.pages|length }})</summary>
+        <table class="smm-table"><tbody>{% for pg in c.pages %}
+          <tr><td><a href="{{ pg.link }}" target="_blank" rel="noopener noreferrer">{{ pg.title or pg.url }}</a>
+            <span class="muted">· {{ pg.kind }}</span></td><td class="num">{{ pg.pageviews|int }}</td></tr>
+        {% endfor %}</tbody></table>
+      </details>
+      {% endif %}
+      {% else %}<p class="note">Просмотры и публикации Дзена — из счётчика Метрики канала (DZEN_METRIKA_COUNTER).</p>{% endif %}
+    {% endif %}
+    {% if c.followers is none or c.extra.manual_followers %}
+    <form method="post" action="/smm/action" class="inline-form small">
+      <input type="hidden" name="site" value="{{ f.counter_id }}"><input type="hidden" name="action" value="followers">
+      <input type="hidden" name="network" value="{{ c.network }}"><input type="hidden" name="account" value="{{ c.account_id }}">
+      <label>Подписчиков сейчас <input type="text" name="followers" inputmode="numeric" size="7" value="{{ c.followers if c.followers is not none else '' }}"></label>
+      <button type="submit" class="secondary">Сохранить</button>
+    </form>
+    {% endif %}
   </article>
   {% endfor %}
   {% for key, item in missing.items() %}
