@@ -32,8 +32,8 @@ def channel_name(value: str) -> str:
 def parse_channel(body: str) -> tuple[str, int | None]:
     m = re.search(r'<meta property="og:title" content="([^"]*)"', body)
     title = strip_tags(m.group(1)).strip() if m else ""
-    for pattern in (r'"(?:subscribers|subscribersCount|subscribers_count|subscriberCount|followersCount|followers)"'
-                    r'\s*:\s*"?(\d+)', r'"subscribers"\s*:\s*\{\s*"count"\s*:\s*(\d+)',
+    keys = r'"(?:subscribers|subscribersCount|subscribers_count|subscriberCount|followersCount|followers)"'
+    for pattern in (keys + r'\s*:\s*"?(\d+)', r'"subscribers"\s*:\s*\{\s*"count"\s*:\s*(\d+)',
                     r">\s*(\d[\d\s  .,]*\s*(?:тыс\.?|млн|K|M)?)\s*подписчик"):
         m = re.search(pattern, body, re.IGNORECASE)
         if m:
