@@ -477,3 +477,26 @@ def test_check_dzen_metrika_prints_access(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "Счётчик 93731401 «Дзен Олдос»" in out and "доступ есть" in out and "визитов 120, просмотров 340" in out
     assert "dimensions" not in sent[-1][1]
+
+
+@needs_db
+def test_new_networks_are_collected_without_waiting_a_day():
+    """Ключ ВКонтакте только что добавили, счётчик Дзена задан: сборщик забирает их сразу, а не завтра; загрузили
+    (даже пусто) — больше не повторяет каждые 15 минут."""
+    with db.connect(TEST_DATABASE_URL) as conn:
+        conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+        db.apply_schema(conn)
+        s = settings_with(telegram_channels=(), max_token="", youtube_api_key="", dzen_metrika_counter=93731401,
+                          yandex_token="t")
+        conn.execute("INSERT INTO smm_accounts (network, account_id, title, checked_at) VALUES "
+                     "('dzen', 'oldos_textile', 'Олдос', now())")  # Дзен уже собирался — без Метрики
+        assert smm.new_networks(conn, s) == {"vk", "dzen"}
+        empty = FakeMetrika()
+        empty.report = lambda *a, **k: __import__("analytics.sources.metrika", fromlist=["Report"]).Report([], False)
+        done = smm.retry_failed(conn, s, date(2026, 12, 2), log=lambda _: None,
+                                clients={"vk": lambda: FakeNet("vk", 532, []), "dzen": lambda: FakeNet("dzen", None, []),
+                                         "dzen_metrika": lambda: empty})
+        assert done == {"vk", "dzen"}
+        assert smm.new_networks(conn, s) == set()  # Метрика загружена (пусто) — не повторяем
+        assert smm.new_networks(conn, settings_with(dzen_metrika_counter=1, yandex_token="")) <= {"telegram", "max",
+                                                                                                    "youtube"}

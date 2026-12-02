@@ -81,6 +81,8 @@
         {% endfor %}</tbody></table>
       </details>
       {% endif %}
+      {% elif dzen_metrika_wait and not c.extra.metrika_error %}<p class="small warn">Метрика канала: данных за этот месяц ещё нет —
+        первая загрузка идёт в течение 15 минут после обновления (или по кнопке «Обновить сейчас»).</p>
       {% else %}<p class="note">Просмотры и публикации Дзена — из счётчика Метрики канала (DZEN_METRIKA_COUNTER).</p>{% endif %}
     {% endif %}
     {% if c.followers is none or c.extra.manual_followers %}
@@ -91,6 +93,13 @@
       <button type="submit" class="secondary">Сохранить</button>
     </form>
     {% endif %}
+  </article>
+  {% endfor %}
+  {% for label in waiting %}
+  <article class="card smm-card">
+    <div class="smm-head"><span class="badge badge-muted">{{ label }}</span> <span class="muted">подключено</span></div>
+    <p class="small">Ключ в .env есть — данные появятся после первого сбора: сборщик заберёт сеть в течение 15 минут
+      или сразу по кнопке «Обновить сейчас» вверху страницы.</p>
   </article>
   {% endfor %}
   {% for key, item in missing.items() %}

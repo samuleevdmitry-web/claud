@@ -435,3 +435,5 @@ main code { overflow-wrap: anywhere; }
 
 /* Предупреждение мягче ошибки: данные есть, последняя проверка не удалась */
 .warn { background: var(--warning-bg); border-left: 3px solid var(--warning-border); padding: 6px 8px; border-radius: 4px; }
+
+.app-version { font-size: 11px; padding: 12px 16px 4px; }

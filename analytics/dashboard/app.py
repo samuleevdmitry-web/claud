@@ -83,6 +83,16 @@ def urlencode_pairs(pairs, **override) -> str:
     return urlencode({k: v.isoformat() if isinstance(v, date) else v for k, v in params.items() if v not in (None, "")})
 
 
+def _schema_version() -> str:
+    """Версия дашборда для подписи в меню — номер последнего SQL-файла схемы (видно, обновился ли дашборд)."""
+    from importlib import resources
+
+    names = [f.name for f in resources.files("analytics").joinpath("sql").iterdir() if f.name.endswith(".sql")]
+    return max(names)[:3].lstrip("0") if names else "?"
+
+
+templates.env.globals["app_version"] = _schema_version()
+
 templates.env.filters.update(
     urlencode_pairs=urlencode_pairs,
     int=fmt_int, dec=fmt_dec, pct=fmt_pct, duration=fmt_duration, month=month_name, month_short=month_short, month_with=month_with,

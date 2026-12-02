@@ -1547,8 +1547,11 @@ def smm_page(conn: psycopg.Connection, settings: Settings, f: Filters, params: d
         charts["smm_vk_daily"] = chart("bar", [d["day"].strftime("%d.%m") for d in vk_days],
                                        [("Охват", [d["reach"] for d in vk_days]),
                                         ("Посетители", [d["visitors"] for d in vk_days])])
+    have = {c["network"] for c in cards}
     return {"cards": cards, "missing": {k: (smm.NETWORKS[k], v) for k, v in smm.missing(settings).items()
-                                        if k not in {c["network"] for c in cards}},
+                                        if k not in have},
+            "waiting": [smm.NETWORKS[n] for n in smm.configured(settings) if n not in have],
+            "dzen_metrika_wait": bool(settings.dzen_metrika_counter and "dzen" in smm.configured(settings)),
             "totals": totals, "top": safe("Лучшие публикации", lambda: smm.top_posts(conn, d1, d2), []),
             "charts": charts, "status": smm.status(conn), "last_run": smm.last_request(conn),
             "pending": smm.pending(conn), "message": SMM_MESSAGES.get(params.get("msg") or "", ""),

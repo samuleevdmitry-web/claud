@@ -410,6 +410,10 @@ def test_smm_page(client, monkeypatch):
         monkeypatch.setenv(name, "")
     text = client.get("/smm").text
     assert "не подключено" in text and "TELEGRAM_CHANNELS" in text
+    monkeypatch.setenv("VK_TOKEN", "x")
+    monkeypatch.setenv("VK_GROUPS", "oldostextile")
+    assert "подключено</span>" in client.get("/smm").text and "после первого сбора" in client.get("/smm").text
+    monkeypatch.delenv("VK_TOKEN")
     monkeypatch.delenv("TELEGRAM_CHANNELS")
     with db.connect(TEST_DATABASE_URL) as conn:
         clients = {"telegram": lambda: FakeNet("telegram", 1000, [post("1", 3, 100, 5), post("2", 20, 300, 10)]),

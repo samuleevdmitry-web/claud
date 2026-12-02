@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Callable
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import psycopg
@@ -146,8 +146,9 @@ def sync(conn: psycopg.Connection, settings: Settings, since: date, today: date,
             metrika = factories["dzen_metrika"]() if "dzen_metrika" in factories else _metrika_client(settings)
             pages = sync_dzen_metrika(conn, metrika, settings.dzen_metrika_counter, key, since, today)
             log(f"  SMM: Дзен по Метрике (счётчик {settings.dzen_metrika_counter}) — публикаций в отчёте {pages}")
-            conn.execute("UPDATE smm_accounts SET extra = extra - 'metrika_error' WHERE network = 'dzen' AND account_id = %s",
-                         (key,))
+            conn.execute("UPDATE smm_accounts SET extra = (extra - 'metrika_error' - 'metrika_error_at') || %s "
+                         "WHERE network = 'dzen' AND account_id = %s",
+                         (Jsonb({"metrika_at": datetime.now(timezone.utc).isoformat()}), key))
         except Exception as exc:  # noqa: BLE001 — Метрика Дзена не мешает остальным сетям
             text = str(exc)
             if "403" in text or "401" in text:
@@ -156,7 +157,8 @@ def sync(conn: psycopg.Connection, settings: Settings, since: date, today: date,
             conn.execute("""
                 INSERT INTO smm_accounts (network, account_id, title, extra) VALUES ('dzen', %s, %s, %s)
                 ON CONFLICT (network, account_id) DO UPDATE SET extra = smm_accounts.extra || EXCLUDED.extra
-            """, (key, key, Jsonb({"metrika_error": f"Метрика Дзена: {text}"[:400]})))
+            """, (key, key, Jsonb({"metrika_error": f"Метрика Дзена: {text}"[:400],
+                                   "metrika_error_at": datetime.now(timezone.utc).isoformat()})))
             errors.append(f"Метрика Дзена: {text}")
     for e in errors:
         log(f"  SMM: {e}")
@@ -295,10 +297,27 @@ def failed_networks(conn: psycopg.Connection, hours: int = RETRY_EVERY_HOURS) ->
     """, (hours,)).fetchall()}
 
 
+def new_networks(conn: psycopg.Connection, settings: Settings, hours: int = RETRY_EVERY_HOURS) -> set[str]:
+    """Подключённые, но ещё ни разу не собранные: сеть без строки в smm_accounts (ключ только что добавили в .env);
+    Дзен, у которого задан счётчик Метрики, а данных Метрики ещё нет (и последняя попытка — не меньше hours назад)."""
+    have = {n for (n,) in conn.execute("SELECT DISTINCT network FROM smm_accounts").fetchall()}
+    out = set(configured(settings)) - have
+    if "dzen" in configured(settings) and settings.dzen_metrika_counter and settings.yandex_token \
+            and not conn.execute("SELECT 1 FROM smm_monthly WHERE network = 'dzen' LIMIT 1").fetchone():
+        tried = conn.execute("""
+            SELECT 1 FROM smm_accounts WHERE network = 'dzen' AND (extra ? 'metrika_at'
+              OR (extra->>'metrika_error_at')::timestamptz > now() - make_interval(hours => %s))
+        """, (hours,)).fetchone()
+        if not tried:  # Метрику Дзена ещё не загружали (загрузили, но пусто, — не повторяем каждые 15 минут)
+            out.add("dzen")
+    return out
+
+
 def retry_failed(conn: psycopg.Connection, settings: Settings, today: date, log: Callable[[str], None] = print,
                  clients: dict | None = None) -> set[str]:
-    """Повтор сетей с ошибкой раз в RETRY_EVERY_HOURS часов; возвращает, какие сети повторены."""
-    networks = failed_networks(conn) & set(configured(settings))
+    """Новые сети (ключ только что добавили, счётчик Дзена) — сразу; сети с ошибкой — раз в RETRY_EVERY_HOURS часов.
+    Возвращает, какие сети собраны."""
+    networks = (failed_networks(conn) | new_networks(conn, settings)) & set(configured(settings))
     if networks:
         try:
             sync(conn, settings, today - timedelta(days=1), today, log, clients, only=networks)
