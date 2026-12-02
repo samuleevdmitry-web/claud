@@ -349,8 +349,17 @@ def _import_folder(conn: psycopg.Connection, folder: Path, log: Callable[[str], 
             continue
         if parsed is not None:
             out.append(parsed)
-    if any(p.kind in ("orders", "companies") for p in out if hasattr(p, "kind")):
+    if any(p.kind in ("orders", "companies", "b24_leads") for p in out if hasattr(p, "kind")):
         refresh_company_summaries(conn)
+    if any(p.kind in ("orders", "companies", "b24_leads", "forms", "calls") for p in out if hasattr(p, "kind")):
+        # воронка по выгрузкам лидов Б24 — заново: пришли лиды, заказы или справочник компаний
+        from analytics import crm_raw
+
+        lines = crm_raw.rebuild(conn, log)
+        for sha, in conn.execute("SELECT sha256 FROM crm_imports WHERE kind = 'b24_leads'").fetchall():
+            message = conn.execute("SELECT message FROM crm_imports WHERE sha256 = %s", (sha,)).fetchone()[0] or ""
+            kept = [x for x in message.split("\n") if not x.startswith("воронка: ")]
+            db.set_import_message(conn, sha, "\n".join(kept[:1] + [f"воронка: {x}" for x in lines] + kept[1:]))
     return out
 
 
@@ -385,6 +394,11 @@ def _import_file(conn: psycopg.Connection, path: Path, sha: str, log: Callable[[
         text = orders_summary(parsed, known)
     elif parsed.kind == "companies":
         text = companies_summary(conn, sha, parsed, keep_contacts)
+    elif parsed.kind == "b24_leads":
+        months = Counter(f"{x.created_at:%m.%Y}" for x in parsed.leads)
+        text = "\n".join([f"лиды Б24 — {len(parsed.leads)}: " + ", ".join(f"{m} — {n}" for m, n in sorted(months.items()))
+                          + "; воронка месяца строится по ним сама, если нет готовой сводки «лиды → заказы 1С»"]
+                         + parsed.sheets_info)
     else:
         text = f"{crm_files.KIND_NAMES[parsed.kind]} за {parsed.month:%m.%Y}, {rows} строк"
     _report(conn, sha, path.name, text, log)

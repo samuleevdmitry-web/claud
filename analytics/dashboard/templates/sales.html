@@ -18,6 +18,29 @@
   </div>
 {% endmacro %}
 
+{% macro shipments_block(x) %}
+  <div class="card table-card">
+    <div class="chart-title">Отгрузки 1С за {{ f.month|month|lower }}</div>
+    <p class="hint">«Сумма отгрузки» из выгрузки заказов 1С за месяц: отгружено в этом месяце — и по заказам месяца,
+      и по заказам прошлых месяцев (например, октябрьские заказы, отгруженные в ноябре).</p>
+    <div class="tiles">
+      <div class="tile"><div class="tile-label">Отгружено, ₽</div><div class="tile-value">{{ x.amount|int }}</div>
+        <div class="tile-note">{{ x.orders|int }} заказов, полностью — {{ x.full|int }}</div></div>
+      <div class="tile"><div class="tile-label">По заказам месяца, ₽</div><div class="tile-value">{{ x.this_amount|int }}</div>
+        <div class="tile-note">{{ x.this_orders|int }} заказов</div></div>
+      <div class="tile"><div class="tile-label">По заказам прошлых месяцев, ₽</div><div class="tile-value">{{ x.prev_amount|int }}</div>
+        <div class="tile-note">{{ x.prev_orders|int }} заказов</div></div>
+    </div>
+    {% if x.by_month|length > 1 %}
+    <table>
+      <thead><tr><th>Месяц заказа</th><th class="num">Заказов</th><th class="num">Отгружено, ₽</th></tr></thead>
+      <tbody>{% for r in x.by_month %}<tr><td>{{ r.month|month }}</td><td class="num">{{ r.orders|int }}</td>
+        <td class="num">{{ r.amount|int }}</td></tr>{% endfor %}</tbody>
+    </table>
+    {% endif %}
+  </div>
+{% endmacro %}
+
 {% block content %}
 {% if not stats and not primary %}
   {% guard "Пояснение" %}
@@ -29,9 +52,11 @@
     <div class="chart-title">Выгрузок из Битрикс24 и 1С за {{ f.month|month|lower }} нет</div>
     <p>Раз в месяц положите сводки в папку <code>{{ folder }}</code> рядом с <code>docker-compose.yml</code>:
       «лиды с сайта в Б24 против заказов в 1С» и «продажи с входящих звонков» (Excel). Сборщик загрузит их сам в течение
-      15 минут, а отчёт за месяц пересоберётся. Имена, телефоны и почта в базу не попадают.</p>
+      15 минут, а отчёт за месяц пересоберётся. Можно и просто выгрузки лидов из Битрикс24 (с сайта и звонки) вместе
+      с выгрузкой заказов 1С за месяц — тогда дашборд сведёт их сам.</p>
   </div>
   {% endguard %}
+  {% if shipments %}{% guard "Отгрузки 1С" %}{{ shipments_block(shipments) }}{% endguard %}{% endif %}
 {% else %}
   {% guard "Показатели" %}
   {{ show_tiles(tiles) }}
@@ -46,6 +71,12 @@
   {% guard "Воронка" %}
   {{ sales_funnel(funnel, stats) }}
   {% endguard %}
+  {% if raw %}<p class="note">Воронка за {{ f.month|month|lower }} собрана дашбордом из выгрузок лидов Битрикс24 и заказов
+    1С: лид сводится с клиентом 1С по почте или телефону (точно), по ИНН компании Б24 с той же почтой или телефоном
+    (вероятно) или по названию компании (возможно); заказ засчитывается, если сделан в течение {{ window }} дней после
+    лида. Клиент с заказами до лида — действующий, в продажи новых клиентов не входит; история заказов — по
+    загруженным выгрузкам 1С.</p>{% endif %}
+  {% if shipments %}{% guard "Отгрузки 1С" %}{{ shipments_block(shipments) }}{% endguard %}{% endif %}
   {% if not stats.forms_category_known %}<p class="note">В выгрузке «лиды с сайта» нет признака, заказывал ли клиент раньше, —
     все нашедшиеся в 1С считаются новыми. Добавьте колонку «Категория» («Новый клиент» / «Действующий клиент»), как в
     сводке по звонкам, и действующие исключатся сами.</p>{% endif %}

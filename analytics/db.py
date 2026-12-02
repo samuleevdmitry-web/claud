@@ -268,7 +268,7 @@ def mark_backfilled(conn: psycopg.Connection, counter_id: int, reports: set[str]
                         [(counter_id, r) for r in sorted(reports)])
 
 
-CONTACT_KINDS = ["orders", "staff", "staff_hidden", "companies"]  # файлы, в которых есть имена и контакты для списков
+CONTACT_KINDS = ["orders", "staff", "staff_hidden", "companies", "b24_leads"]  # файлы, в которых есть имена и контакты для списков
 
 
 def imported_files(conn: psycopg.Connection, version: int = 1, need_contacts: bool = False) -> set[str]:
@@ -318,7 +318,21 @@ def save_crm_file(conn: psycopg.Connection, sha: str, file_name: str, parsed, ve
                   o.client_name if keep_contacts else None, list(o.emails) if keep_contacts else [],
                   list(o.phones) if keep_contacts else [], o.company_key, o.inn_hash, totals) for o in parsed.orders],
             )
-        if kind == "companies":  # справочник: файл заменяет только свои строки
+        if kind == "b24_leads":  # лиды: повторная выгрузка обновляет стадию и контакты
+            cur.executemany(
+                "INSERT INTO b24_leads (lead_id, created_at, month, channel, source, stage, call_type, responsible, line,"
+                " fail_reason, email_hashes, phone_hashes, company_key, inn_hash, source_file)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                " ON CONFLICT (lead_id) DO UPDATE SET created_at = EXCLUDED.created_at, month = EXCLUDED.month,"
+                " channel = EXCLUDED.channel, source = EXCLUDED.source, stage = EXCLUDED.stage,"
+                " call_type = EXCLUDED.call_type, responsible = EXCLUDED.responsible, line = EXCLUDED.line,"
+                " fail_reason = EXCLUDED.fail_reason, email_hashes = EXCLUDED.email_hashes,"
+                " phone_hashes = EXCLUDED.phone_hashes, company_key = EXCLUDED.company_key,"
+                " inn_hash = EXCLUDED.inn_hash, source_file = EXCLUDED.source_file, loaded_at = now()",
+                [(x.lead_id, x.created_at, x.created_at.date().replace(day=1), x.channel, x.source, x.stage, x.call_type,
+                  x.responsible, x.line, x.fail_reason, list(x.email_hashes), list(x.phone_hashes), x.company_key,
+                  x.inn_hash, sha) for x in parsed.leads])
+        if kind == "companies" or (kind == "b24_leads" and parsed.companies):  # справочник: файл заменяет свои строки
             cur.execute("DELETE FROM company_contacts WHERE company_id IN (SELECT company_id FROM companies WHERE source = %s)",
                         (sha,))
             cur.execute("DELETE FROM companies WHERE source = %s", (sha,))
@@ -335,6 +349,14 @@ def save_crm_file(conn: psycopg.Connection, sha: str, file_name: str, parsed, ve
                         " FROM unnest(%s::integer[], %s::text[], %s::text[]) AS x(row_no, email_hash, phone_hash)"
                         " JOIN companies c ON c.source = %s AND c.row_no = x.row_no",
                         ([r[0] for r in rows], [r[1] for r in rows], [r[2] for r in rows], sha))
+        if kind == "orders" and any(o.shipped is not None for o in parsed.orders):
+            # отгрузки за месяц файла: выгрузка заменяет свои строки
+            cur.execute("DELETE FROM order_shipments WHERE source = %s", (sha,))
+            cur.executemany(
+                "INSERT INTO order_shipments (order_no, month, amount, fully_shipped, source) VALUES (%s, %s, %s, %s, %s)"
+                " ON CONFLICT (order_no, month) DO UPDATE SET amount = EXCLUDED.amount,"
+                " fully_shipped = EXCLUDED.fully_shipped, source = EXCLUDED.source",
+                [(o.order_no, month, o.shipped, o.fully_shipped, sha) for o in parsed.orders if o.shipped])
         if kind in ("orders", "mailing_items"):
             # позиции заказов: выгрузка заменяет позиции своих заказов целиком
             lines = parsed.order_lines

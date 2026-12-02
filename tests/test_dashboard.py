@@ -425,6 +425,36 @@ def test_smm_page(client, monkeypatch):
 
 
 @needs_db
+def test_sales_page_from_lead_exports(client, tmp_path, monkeypatch):
+    """Ноябрь без готовых сводок: воронка из выгрузок лидов Б24 и заказов 1С, отгрузки месяца."""
+    from datetime import datetime
+
+    from analytics import crm_raw
+    from analytics.sync import import_crm_folder
+    from tests.test_crm import sheet_file
+
+    monkeypatch.setattr(crm_raw, "MIN_MONTH_ORDERS", 1)
+    nov = date(2026, 11, 1)
+    data = {("month", "total"): [(nov, [], [1000, 800, 2500, 20.0, 2.5, 150.0], {})]}
+    head = ["ID", "Стадия", "Название лида", "Дата создания", "Источник", "Рабочий телефон"]
+    sheet_file(tmp_path / "orders.xlsx", [["Дата", "Клиент", "Номер", "Сумма", "Текущее состояние", "Сумма отгрузки",
+                                           "Телефон"],
+                                          ["05.11.2026", "ООО Новый", "N-1", 5000, "Закрыт", 5000, "+7 900 111-11-11"],
+                                          ["10.10.2026", "ООО Другой", "O-1", 0, "", 700, ""]])
+    sheet_file(tmp_path / "leads.xlsx", [head, [101, "Заявки с сайта", "Заявка", datetime(2026, 11, 4), "Веб-сайт",
+                                                "+7 900 111-11-11"],
+                                         [201, "Не обработан", "Входящий звонок", datetime(2026, 11, 6), "Звонок",
+                                          "+7 900 555-55-55"]], title="Лиды")
+    with db.connect(TEST_DATABASE_URL) as conn:
+        sync_metrika(conn, FakeMetrikaClient([], data), 42, frozenset(), "lastsign",
+                     since=nov, until=date(2026, 11, 30), today=date(2026, 12, 1), log=lambda _: None)
+        import_crm_folder(conn, tmp_path, log=lambda _: None)
+    text = client.get("/sales", params={"month": "2026-11"}).text
+    assert "собрана дашбордом из выгрузок лидов" in text and "Отгрузки 1С за ноябрь" in text
+    assert "По заказам прошлых месяцев" in text and "5\xa0700" in text and "не построен" not in text
+
+
+@needs_db
 def test_monthly_report_file(client, tmp_path, monkeypatch):
     aug, sep = date(2026, 8, 1), date(2026, 9, 1)
     data = {("month", "total"): [(aug, [], [1000, 800, 2500, 20.0, 2.5, 150.0], {1: (10, 9)}),

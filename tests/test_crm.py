@@ -418,3 +418,110 @@ def test_order_contacts_follow_email_lists(tmp_path):
         assert logs == []  # уже с контактами — не перечитывается
         import_crm_folder(conn, tmp_path, log=lambda _: None)
         assert stored() == (None, [], [])
+
+
+def test_lead_export_shipments_and_mailing_dates(tmp_path):
+    """Выгрузка лидов Б24 — лиды для воронки (канал по источнику, пропущенный звонок по названию); ИНН из реквизитов
+    компании; «Сумма отгрузки» заказа; дата рассылки — из названия или по первому заказу с отметкой."""
+    head = ["ID", "Стадия", "Название лида", "Дата создания", "Источник", "Рабочий телефон", "Рабочий e-mail",
+            "Название компании", "Ответственный"]
+    path = sheet_file(tmp_path / "leads.xlsx", [head,
+                                                [1, "Не обработан", "Пропущенный звонок", datetime(2026, 11, 4, 9), "Звонок",
+                                                 "+7 900 111-11-11", "", "", "Петрова"],
+                                                [2, "Заявки с сайта", "Заявка с сайта", datetime(2026, 11, 5), "Веб-сайт",
+                                                 "", "a@b.ru", "ООО Ромашка", "Иванов"]], title="Лиды")
+    parsed = parse_file(path)
+    assert parsed.kind == "b24_leads" and parsed.month == date(2026, 11, 1)
+    assert [(x.lead_id, x.channel, x.call_type) for x in parsed.leads] == [(1, "call", "Пропущенный входящий"),
+                                                                           (2, "form", None)]
+    assert parsed.leads[1].company_key and len(parsed.companies) == 1  # контакты лида — и в справочник
+    company = sheet_file(tmp_path / "company.xlsx", [["ID", "Название компании", "Рабочий e-mail", "Реквизит (Россия): ИНН"],
+                                                     [1, "Синий ООО", "x@blue.ru", "7700000000"]])
+    assert parse_file(company).companies[0].inn_hash
+    orders = sheet_file(tmp_path / "orders.xlsx", [
+        ["Дата", "Клиент", "Номер", "Сумма", "Сумма отгрузки", "% отгрузки", "Номенклатура, артикул", "Рассылка"],
+        ["05.11.2026", "ООО Новый", "N-1", 3000, 3000, 100, "Лён белый", "Рассылка 03.11 Лён"],
+        ["05.11.2026", "ООО Новый", "N-1", 2000, 2000, 100, "Лён серый", ""],
+        ["10.10.2026", "ООО Старый", "O-0", 0, 800, "-", "Сатин", "Рассылка Сатин"],
+        ["07.11.2026", "ООО Старый", "N-2", 1500, "", "", "Сатин", "Рассылка Сатин"]])
+    parsed = parse_file(orders)
+    by_no = {o.order_no: o for o in parsed.orders}
+    assert (by_no["N-1"].amount, by_no["N-1"].shipped, by_no["N-1"].fully_shipped) == (5000, 5000, True)
+    assert (by_no["O-0"].amount, by_no["O-0"].shipped, by_no["O-0"].fully_shipped) == (0, 800, False)
+    dates = {x.mailing: x.mailing_date for x in parsed.mailing_items}
+    assert dates == {"Рассылка 03.11 Лён": date(2026, 11, 3), "Рассылка Сатин": date(2026, 10, 10)}
+    assert any("по первому заказу с её отметкой: «Рассылка Сатин» — 10.10.2026" in x for x in parsed.sheets_info)
+    assert crm_files.date_in_text("Акция 5 ноября", date(2026, 11, 20)) == date(2026, 11, 5)
+    assert crm_files.date_in_text("Скидки до 28.12", date(2026, 11, 20)) == date(2025, 12, 28)
+    assert crm_files.date_in_text("Акция №12345") is None
+
+
+@needs_db
+def test_funnel_from_lead_exports(tmp_path, monkeypatch):
+    """Воронка месяца по выгрузкам лидов Б24 и заказов 1С: сведение по телефону (точно), через компанию Б24 с той же
+    почтой (по названию), действующий клиент — с заказом до лида; отгрузки месяца; сводка за месяц главнее."""
+    from analytics import crm_raw
+
+    monkeypatch.setattr(crm_raw, "MIN_MONTH_ORDERS", 1)
+    head = ["ID", "Стадия", "Название лида", "Дата создания", "Источник", "Рабочий телефон", "Рабочий e-mail",
+            "Название компании", "Ответственный"]
+    sheet_file(tmp_path / "Заказы ноября.xlsx", [
+        ["Дата", "Клиент", "Номер", "Сумма", "Текущее состояние", "Сумма отгрузки", "% отгрузки", "Номенклатура, артикул",
+         "Телефон"],
+        ["05.11.2026", "ООО Новый", "N-1", 5000, "Закрыт", 5000, 100, "Лён", "+7 900 111-11-11"],
+        ["10.10.2026", "ООО Старый", "O-0", 0, "", 800, 100, "Сатин", "+7 900 222-22-22"],
+        ["12.11.2026", "ООО Старый", "N-2", 2000, "Ожидается оплата", "", "", "Сатин", ""],
+        ["06.11.2026", "ООО Синий", "N-3", 3000, "Ожидается оплата", "", "", "Бязь", ""],
+        ["20.11.2026", "ООО Отменённый", "N-4", 9000, "Отменен", "", "", "Бязь", "+7 900 333-33-33"]])
+    sheet_file(tmp_path / "Лиды сайт.xlsx", [head,
+        [101, "Заявки с сайта", "Заявка", datetime(2026, 11, 4, 10), "Веб-сайт", "+7 (900) 111-11-11", "", "", "Петрова"],
+        [102, "Перевести в сделку", "Заявка", datetime(2026, 11, 5), "Веб-сайт", "", "x@blue.ru", "", "Петрова"],
+        [103, "Нецелевое обращение", "Заявка", datetime(2026, 11, 6), "Веб-сайт", "", "spam@x.ru", "", "Иванов"],
+        [104, "Заявки с сайта", "Заявка", datetime(2026, 11, 11), "Веб-сайт", "8 900 222-22-22", "", "", "Иванов"]],
+        title="Лиды")
+    sheet_file(tmp_path / "Звонки.xlsx", [head,
+        [201, "Не обработан", "Пропущенный звонок", datetime(2026, 11, 4, 9), "Звонок", "+7 900 111-11-11", "", "", "Петрова"],
+        [202, "Нецелевое обращение", "Входящий звонок", datetime(2026, 11, 8), "Звонок", "+7 900 333-33-33", "", "",
+         "Иванов"]], title="Лиды")
+    sheet_file(tmp_path / "Компании.xlsx", [["ID", "Название компании", "Рабочий e-mail", "Реквизит (Россия): ИНН"],
+                                            [1, "Синий ООО", "x@blue.ru", "7700000000"]])
+    with db.connect(TEST_DATABASE_URL) as conn:
+        conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+        db.apply_schema(conn)
+        logs = []
+        import_crm_folder(conn, tmp_path, log=logs.append)
+        nov = date(2026, 11, 1)
+        forms = {r[0]: r[1:] for r in conn.execute(
+            "SELECT lead_id, in_1c, orders, amount, closed, match, category, order_nos FROM crm_form_leads "
+            "WHERE month = %s AND origin = 'raw'", (nov,)).fetchall()}
+        assert forms[101] == (True, 1, 5000, 5000, "точно", "new", ["N-1"])
+        assert forms[102] == (True, 1, 3000, 0, "возможно", "new", ["N-3"])  # почта → компания Б24 → «ООО Синий»
+        assert forms[103][0] is False
+        assert forms[104][:2] == (True, 1) and forms[104][5] == "existing"  # заказ O-0 того же клиента до лида
+        calls = dict(conn.execute("SELECT lead_id, call_type FROM crm_call_leads WHERE origin = 'raw'").fetchall())
+        assert calls == {201: "Пропущенный входящий", 202: "Входящий"}  # отменённый заказ N-4 не считается
+        assert conn.execute("SELECT order_no, category, lead_id FROM crm_call_orders").fetchall() == [("N-1", "new", 201)]
+        stats = ins.crm_stats(*[[dict(zip([c.name for c in cur.description], r)) for r in cur.fetchall()]
+                                for cur in (conn.execute(f"SELECT * FROM {t} WHERE month = %s", (nov,))
+                                            for t in ("crm_form_leads", "crm_call_leads", "crm_call_orders"))])
+        assert (stats["forms"], stats["forms_in_1c"], stats["calls"], stats["both_orders"]) == (4, 2, 2, 1)
+        assert stats["amount_total"] == 8000 and stats["calls_missed"] == 1
+        assert crm_raw.is_raw(conn, nov)
+        ship = crm_raw.shipments(conn, nov)
+        assert (ship["amount"], ship["this_amount"], ship["prev_amount"], ship["prev_orders"], ship["full"]) == \
+            (5800, 5000, 800, 1, 2)
+        text = "\n".join(logs)
+        assert "воронка: лиды с сайта за 11.2026: лидов 4, нашлись в 1С с заказом после лида 3 (новые клиенты 2" in text
+        messages = {x["file_name"]: x["message"] for x in __import__("analytics.dashboard.queries", fromlist=["q"])
+                    .import_files(conn)}
+        assert "воронка: звонки за 11.2026" in messages["Звонки.xlsx"]
+        assert conn.execute("SELECT count(*) FROM companies WHERE inn_hash IS NOT NULL").fetchone() == (1,)
+        # готовая сводка за месяц главнее: посчитанное по выгрузкам убирается
+        conn.execute("INSERT INTO crm_imports (sha256, file_name, kind, month, rows_loaded) "
+                     "VALUES ('x', 'сводка.xlsx', 'forms', %s, 0)", (nov,))
+        crm_raw.rebuild(conn, log=lambda _: None)
+        assert conn.execute("SELECT count(*) FROM crm_form_leads WHERE origin = 'raw'").fetchone() == (0,)
+        assert conn.execute("SELECT count(*) FROM crm_call_leads WHERE origin = 'raw'").fetchone() == (2,)
+        # месяц без полной выгрузки заказов — воронку не строим
+        monkeypatch.setattr(crm_raw, "MIN_MONTH_ORDERS", 100)
+        assert any("воронка не построена" in x for x in crm_raw.rebuild(conn, log=lambda _: None))

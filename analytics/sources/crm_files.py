@@ -29,7 +29,7 @@ KINDS = {
 }
 KIND_NAMES = {"forms": "лиды с сайта (формы)", "calls": "входящие звонки", "orders": "заказы 1С",
               "mailing_items": "позиции рассылок", "staff": "сотрудники", "staff_hidden": "сотрудники",
-              "companies": "справочник компаний Б24"}
+              "companies": "справочник компаний Б24", "b24_leads": "лиды Б24"}
 # Версия разбора: файлы, загруженные прежней версией, загружаются заново, если ещё лежат в папке.
 # 3 — отпечатки почты и телефона лидов для сведения с базой рассылок.
 # 4 — выгрузка всех заказов 1С; нераспознанные раньше файлы разбираются заново.
@@ -40,7 +40,9 @@ KIND_NAMES = {"forms": "лиды с сайта (формы)", "calls": "вход
 # 9 — «Номенклатура из рассылки» — товар, а не рассылка; позиции заказа — с листа с суммой позиции.
 # 10 — на странице «Данные»: все колонки каждого листа и значения служебных колонок (статус, стадия, источник);
 #      заказы — по месяцам и статусам; файлы читаются от старых к новым.
-PARSER_VERSION = 10
+# 11 — выгрузки лидов Б24 (ID, стадия, источник, дата создания) — лиды для воронки; ИНН из реквизитов компаний;
+#      «Сумма отгрузки» заказов; дата рассылки — из названия или по первому заказу с отметкой.
+PARSER_VERSION = 11
 
 
 class CrmFileError(Exception):
@@ -106,6 +108,27 @@ class Order:
     phones: tuple[str, ...] = ()
     company_key: str | None = None  # отпечаток названия без формы собственности — для сверки с компаниями Б24
     inn_hash: str | None = None
+    shipped: float | None = None        # «Сумма отгрузки» за период выгрузки (месяц файла)
+    fully_shipped: bool | None = None   # «% отгрузки» 100 во всех строках
+
+
+@dataclass(frozen=True)
+class RawLead:
+    """Лид из выгрузки Битрикс24 как есть: для воронки месяца, когда готовой сводки «лиды → заказы 1С» нет.
+    Контакты — только отпечатками; название лида не хранится (в нём бывает номер телефона)."""
+    lead_id: int
+    created_at: datetime
+    stage: str
+    source: str | None
+    channel: str                       # form | call | other — по источнику
+    call_type: str | None              # «Входящий» / «Пропущенный входящий» — для звонков
+    responsible: str | None
+    line: str | None
+    fail_reason: str | None
+    email_hashes: tuple[str, ...] = ()
+    phone_hashes: tuple[str, ...] = ()
+    company_key: str | None = None
+    inn_hash: str | None = None
 
 
 @dataclass
@@ -126,11 +149,13 @@ class CrmFile:
     staff: list = field(default_factory=list)  # StaffMember: сотрудники из файла пользователей
     companies: list = field(default_factory=list)  # Company: справочник компаний (контактов, лидов) Б24
     totals: bool = True  # суммы заказов целиком (список заказов), а не только части позиций
+    leads: list = field(default_factory=list)  # RawLead: выгрузка лидов Б24
 
     @property
     def rows(self) -> int:
         return (len(self.form_leads) + len(self.call_leads) + len(self.call_orders) + len(self.orders)
-                + len(self.order_lines) + len(self.mailing_items) + len(self.staff) + len(self.companies))
+                + len(self.order_lines) + len(self.mailing_items) + len(self.staff) + len(self.companies)
+                + len(self.leads))
 
 
 def sha256(path: Path) -> str:
@@ -329,6 +354,12 @@ COLUMN_NAMES = {"order_no": "номер", "date": "дата", "amount": "сум�
                 "person": "сотрудник", "company": "компания", "inn": "ИНН"}
 
 
+# Колонки выгрузки лидов Б24 — точными названиями.
+LEAD_COLUMNS = {"id": "lead_id", "стадия": "stage", "источник": "source", "название лида": "lead_title",
+                "ответственный": "responsible", "точка входа обращения": "line", "причина провала": "fail_reason",
+                "причины провала": "fail_reason"}
+
+
 def _column_kind(h: str) -> str | None:
     """Что за колонка — по названию. Порядок проверок важен: «Дата рассылки» — не дата заказа,
     «Количество для рассылки» и «Когда оформлен заказ» — ни то ни другое."""
@@ -338,6 +369,14 @@ def _column_kind(h: str) -> str | None:
         return "email"
     if "телефон" in h:
         return "phone"
+    if h in LEAD_COLUMNS:
+        return LEAD_COLUMNS[h]
+    if h.endswith(": инн"):  # «Реквизит (Россия): ИНН» в выгрузке компаний Б24
+        return "inn"
+    if "отгруз" in h:  # «Сумма отгрузки», «% отгрузки»; «Отгружено», «Отгружается» — количества
+        if h.startswith(("сумма", "стоимость")):
+            return "shipped"
+        return "shipped_pct" if h.startswith("%") else None
     if "рассыл" in h and h.startswith(("номенклатур", "товар", "позици", "наименование")):
         return "item"  # «Номенклатура из рассылки» — товар, а не название рассылки
     if "рассыл" in h:
@@ -411,6 +450,9 @@ def _sheet_kind(rows: list[tuple]) -> tuple[str, int, dict[str, int]] | None:
             return "mailing_items", i, cols
         if "person" in cols and "email" in cols and not cols.keys() & {"order_no", "mailing"}:
             return "staff", i, cols
+        if {"lead_id", "stage", "date"} <= cols.keys() and cols.keys() & {"source", "lead_title"} \
+                and "order_no" not in cols:
+            return "b24_leads", i, cols
         if "company" in cols and cols.keys() & {"email", "phone"} and not cols.keys() & {"order_no", "mailing", "person"}:
             return "companies", i, cols
     return None
@@ -547,6 +589,7 @@ def _parse_order_sheet(rows: list[tuple], header_row: int, cols: dict[str, int])
     acc: dict[str, dict] = {}
     lines: list[OrderLine] = []
     mailing_items: set[MailingItem] = set()
+    first_order: dict[str, date] = {}  # рассылка → первый заказ с её отметкой (если даты рассылки нет)
     count = 0
     for row in rows[header_row + 1:]:
         if not row or all(v in (None, "") for v in row):
@@ -561,7 +604,17 @@ def _parse_order_sheet(rows: list[tuple], header_row: int, cols: dict[str, int])
         count += 1
         o = acc.setdefault(no, {"date": when.date(), "amounts": [], "lines": 0.0, "status": None, "client": None,
                                 "emails": [], "phones": [], "items": [], "groups": [], "name": None,
-                                "plain_emails": [], "plain_phones": [], "inn": None})
+                                "plain_emails": [], "plain_phones": [], "inn": None, "shipped": [], "pct": []})
+        if "shipped" in cols:
+            try:
+                o["shipped"].append(_num(cell(row, "shipped")))
+            except ValueError:
+                pass
+        if "shipped_pct" in cols:
+            try:
+                o["pct"].append(_num(cell(row, "shipped_pct")))
+            except ValueError:
+                o["pct"].append(0.0)  # «-»: не отгружено
         line_value = 0.0
         for key in ("amount", "line_amount"):
             if key in cols:
@@ -601,7 +654,9 @@ def _parse_order_sheet(rows: list[tuple], header_row: int, cols: dict[str, int])
             mailing = _text(cell(row, "mailing"))
             if mailing:
                 sent = _dt(cell(row, "mailing_date"))
-                mailing_items.add(MailingItem(mailing[:200], sent.date() if sent else None, item[:300]))
+                sent_day = sent.date() if sent else date_in_text(mailing, when.date())
+                mailing_items.add(MailingItem(mailing[:200], sent_day, item[:300]))
+                first_order[mailing[:200]] = min(first_order.get(mailing[:200], when.date()), when.date())
 
     def total(o) -> float:
         amounts = o["amounts"]
@@ -613,12 +668,58 @@ def _parse_order_sheet(rows: list[tuple], header_row: int, cols: dict[str, int])
         # одинаковые — сумма заказа, повторённая в каждой строке
         return sum(amounts) if "item" in cols and len(set(amounts)) > 1 else max(amounts)
 
+    def shipped(o) -> float | None:
+        v = o["shipped"]
+        if not v:
+            return None
+        return sum(v) if "item" in cols and len(set(v)) > 1 else max(v)
+
     orders = {no: Order(no, o["date"], total(o), o["status"], o["client"], tuple(o["emails"]), tuple(o["phones"]),
                         tuple(o["items"]), tuple(o["groups"]), o["name"], tuple(o["plain_emails"]),
-                        tuple(o["plain_phones"]), company_key(o["name"]), o["inn"])
+                        tuple(o["plain_phones"]), company_key(o["name"]), o["inn"], shipped(o),
+                        all(x >= 100 for x in o["pct"]) if o["pct"] else None)
               for no, o in acc.items()}
     return {"orders": orders, "lines": lines, "mailing_items": mailing_items, "count": count,
-            "totals": "item" not in cols, "columns": _names(rows, header_row, cols), "cols": cols}
+            "totals": "item" not in cols, "columns": _names(rows, header_row, cols), "cols": cols,
+            "first_order": first_order}
+
+
+MONTHS_GEN = {"январ": 1, "феврал": 2, "март": 3, "апрел": 4, "ма": 5, "июн": 6, "июл": 7, "август": 8,
+              "сентябр": 9, "октябр": 10, "ноябр": 11, "декабр": 12}
+
+
+def date_in_text(text: str | None, near: date | None = None) -> date | None:
+    """Дата в названии рассылки: «12.11.2026», «2026-11-12», «12.11» или «12 ноября» (год — по дате near:
+    рассылка не позже заказа, поэтому дата позже near относится к прошлому году)."""
+    t = (text or "").lower()
+    m = re.search(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)", t)
+    if m:
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    else:
+        m = re.search(r"(?<!\d)(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?(?!\d)", t)
+        if m:
+            d, mo = int(m.group(1)), int(m.group(2))
+            y = int(m.group(3)) if m.group(3) else None
+        else:
+            m = re.search(r"(?<!\d)(\d{1,2})\s+(январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр)", t)
+            if not m:
+                return None
+            d, mo, y = int(m.group(1)), MONTHS_GEN[m.group(2)[:2] if m.group(2).startswith("ма") else m.group(2)], None
+        if y is not None and y < 100:
+            y += 2000
+    if y is None:
+        if near is None:
+            return None
+        y = near.year
+        try:
+            if date(y, mo, d) > near:
+                y -= 1
+        except ValueError:
+            return None
+    try:
+        return date(y, mo, d)
+    except ValueError:
+        return None
 
 
 def _parse_mailing_sheet(rows: list[tuple], header_row: int, cols: dict[str, int]) -> set[MailingItem]:
@@ -632,14 +733,14 @@ def _parse_mailing_sheet(rows: list[tuple], header_row: int, cols: dict[str, int
         mailing, item = _text(get(row, "mailing")), _text(get(row, "item"))
         if mailing and item:
             sent = _dt(get(row, "mailing_date"))
-            out.add(MailingItem(mailing[:200], sent.date() if sent else None, item[:300]))
+            out.add(MailingItem(mailing[:200], sent.date() if sent else date_in_text(mailing), item[:300]))
     return out
 
 
 def _parse_orders_workbook(sheets: dict[str, list[tuple]]) -> CrmFile | None:
     """Все листы книги: заказы (список заказов, заказы по позициям, совпадения с рассылками) и позиции рассылок.
     Заказы с разных листов сводятся по номеру; позиции заказа берутся с листа, где их у этого заказа больше всего."""
-    parts, items, info, staff, companies = [], set(), [], [], []
+    parts, items, info, staff, companies, leads = [], set(), [], [], [], []
     for name, rows in sheets.items():
         found = _sheet_kind(rows)
         if not found:
@@ -654,6 +755,18 @@ def _parse_orders_workbook(sheets: dict[str, list[tuple]]) -> CrmFile | None:
             got = _parse_staff_sheet(rows, header_row, cols)
             staff += got
             info.append(f"лист «{name}»: сотрудники — {len(got)}; колонки: {cols_text}")
+            info += profile
+            continue
+        if kind == "b24_leads":
+            got = _parse_lead_sheet(rows, header_row, cols)
+            leads += got
+            if "company" in cols:  # контакты лидов — и в справочник: по ним 1С сводится с Б24, как раньше
+                companies += _parse_company_sheet(rows, header_row, cols)
+            by = Counter(x.channel for x in got)
+            info.append(f"лист «{name}»: лиды Б24 — {len(got)} (сайт {by['form']}, звонки {by['call']}, другое "
+                        f"{by['other']}; с почтой {sum(1 for x in got if x.email_hashes)}, с телефоном "
+                        f"{sum(1 for x in got if x.phone_hashes)}, с компанией или ИНН "
+                        f"{sum(1 for x in got if x.company_key or x.inn_hash)}); колонки: {cols_text}")
             info += profile
             continue
         if kind == "companies":
@@ -683,6 +796,9 @@ def _parse_orders_workbook(sheets: dict[str, list[tuple]]) -> CrmFile | None:
                     f"{len(part['lines'])}){extra}; колонки: {cols_text}")
         info += profile
     if not parts and not items:
+        if leads:
+            return CrmFile("b24_leads", _month([x.created_at.date() for x in leads]), leads=leads,
+                           companies=companies, sheets_info=info)
         if staff:
             return CrmFile("staff", date(1970, 1, 1), staff=staff, sheets_info=info)  # список без месяца
         if companies:
@@ -702,7 +818,8 @@ def _parse_orders_workbook(sheets: dict[str, list[tuple]]) -> CrmFile | None:
                                tuple(dict.fromkeys(was.items + o.items)), tuple(dict.fromkeys(was.groups + o.groups)),
                                was.client_name or o.client_name, tuple(dict.fromkeys(was.emails + o.emails)),
                                tuple(dict.fromkeys(was.phones + o.phones)), was.company_key or o.company_key,
-                               was.inn_hash or o.inn_hash)
+                               was.inn_hash or o.inn_hash, was.shipped if was.shipped is not None else o.shipped,
+                               was.fully_shipped if was.fully_shipped is not None else o.fully_shipped)
     lines: list[OrderLine] = []
     by_order: dict[str, list[OrderLine]] = {}
     rank: dict[str, tuple[int, bool]] = {}
@@ -726,6 +843,16 @@ def _parse_orders_workbook(sheets: dict[str, list[tuple]]) -> CrmFile | None:
             notes.append("нет почты и телефона клиента — связать с базой рассылок можно только через другие выгрузки")
         if not cols_all & {"item", "group"}:
             notes.append("нет номенклатуры — тему письма с купленным не сравнить")
+    first: dict[str, date] = {}
+    for part in parts:
+        for mailing, day in part.get("first_order", {}).items():
+            first[mailing] = min(first.get(mailing, day), day)
+    dated = {x.mailing for x in items if x.mailing_date}
+    guessed = {m: first[m] for m in {x.mailing for x in items} - dated if m in first}
+    if guessed:
+        items = {MailingItem(x.mailing, x.mailing_date or guessed.get(x.mailing), x.item) for x in items}
+        info.append("дата рассылки не указана — взята по первому заказу с её отметкой: " + "; ".join(
+            f"«{m[:60]}» — {d:%d.%m.%Y}" for m, d in sorted(guessed.items(), key=lambda kv: kv[1])))
     dates = [o.order_date for o in order_list] or [x.mailing_date for x in items if x.mailing_date]
     if not dates:
         raise CrmFileError("позиции рассылок без дат рассылки и без заказов — не к чему привязать")
@@ -769,6 +896,48 @@ class Company:
     phone_hashes: tuple[str, ...]
     emails: tuple[str, ...] = ()
     phones: tuple[str, ...] = ()
+
+
+MISSED_CALL = "Пропущенный входящий"
+
+
+def lead_channel(source: str | None) -> str:
+    """Канал лида по источнику Б24: звонок, сайт (форма, заявка) или другое."""
+    s = (source or "").lower()
+    if re.search(r"звон|телеф|call", s):
+        return "call"
+    if re.search(r"сайт|форм|web|заявк", s):
+        return "form"
+    return "other"
+
+
+def _parse_lead_sheet(rows: list[tuple], header_row: int, cols: dict[str, int]) -> list[RawLead]:
+    def cell(row, key):
+        i = cols.get(key)
+        return row[i] if i is not None and i < len(row) else None
+
+    email_cols = [i for k, i in cols.items() if k.startswith("email") and k != "email"]
+    phone_cols = [i for k, i in cols.items() if k.startswith("phone") and k != "phone"]
+    out = []
+    for row in rows[header_row + 1:]:
+        if not row:
+            continue
+        lead_id, created = _int(cell(row, "lead_id")), _dt(cell(row, "date"))
+        stage = _text(cell(row, "stage"))
+        if lead_id is None or created is None or not stage:
+            continue
+        source = _text(cell(row, "source"))
+        channel = lead_channel(source)
+        title = (_text(cell(row, "lead_title")) or "").lower()
+        emails = list(dict.fromkeys(h for i in email_cols if i < len(row) for h in privacy.email_hashes(row[i])))
+        phones = list(dict.fromkeys(h for i in phone_cols if i < len(row) for h in privacy.phone_hashes(row[i])))
+        out.append(RawLead(
+            lead_id, created, stage[:100], source[:100] if source else None, channel,
+            (MISSED_CALL if "пропущ" in title else "Входящий") if channel == "call" else None,
+            (_text(cell(row, "responsible")) or "")[:100] or None, (_text(cell(row, "line")) or "")[:100] or None,
+            (_text(cell(row, "fail_reason")) or "")[:100] or None, tuple(emails), tuple(phones),
+            company_key(cell(row, "company")), inn_hash(cell(row, "inn"))))
+    return out
 
 
 def _parse_company_sheet(rows: list[tuple], header_row: int, cols: dict[str, int]) -> list[Company]:

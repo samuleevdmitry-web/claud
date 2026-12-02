@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 import psycopg
 
-from analytics import competitors, dev, seo, serp, smm, strategy
+from analytics import competitors, crm_raw, dev, seo, serp, smm, strategy
 from analytics import insights as ins
 from analytics.config import Settings
 from analytics.dashboard import queries as q
@@ -874,7 +874,8 @@ def sales_page(conn: psycopg.Connection, settings: Settings, f: Filters) -> dict
     primary = not settings.metrika_counters or f.counter_id == settings.metrika_counters[0]
     s = crm_stats(conn, f.month) if primary else None
     if s is None:
-        return {"stats": None, "folder": settings.imports_dir, "primary": primary}
+        return {"stats": None, "folder": settings.imports_dir, "primary": primary,
+                "shipments": safe("Отгрузки 1С", lambda: crm_raw.shipments(conn, f.month)) if primary else None}
     prev = crm_stats(conn, f.prev)
     m, _ = _site_basics(conn, f)
     calls = q.crm_call_leads(conn, f.month)
@@ -895,6 +896,8 @@ def sales_page(conn: psycopg.Connection, settings: Settings, f: Filters) -> dict
     summary_rows = ins.crm_summary_rows(s)
     findings = ins.crm_findings(s, prev, m.get("leads"))
     return {
+        "raw": crm_raw.is_raw(conn, f.month), "window": crm_raw.WINDOW_DAYS,
+        "shipments": safe("Отгрузки 1С", lambda: crm_raw.shipments(conn, f.month)),
         "stats": s, "tiles": _crm_tiles(f, s, prev), "funnel": funnel, "summary_rows": summary_rows,
         "managers": group("responsible")[:25], "lines": group("line")[:15],
         "orders": [o for o in q.crm_call_orders(conn, f.month) if o["category"] == "new"],
