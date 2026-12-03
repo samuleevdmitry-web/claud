@@ -1,5 +1,5 @@
 @echo off
-rem Обновление дашборда вручную: двойной щелчок по этому файлу (то же, что update.ps1 в PowerShell).
+rem Manual dashboard update: double-click this file (same as update.ps1 in PowerShell).
 cd /d "%~dp0"
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0update.ps1"
 echo.
