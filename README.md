@@ -111,6 +111,8 @@
    ```bash
    powershell -ExecutionPolicy Bypass -File .\update.ps1
    ```
+   То же — двойным щелчком по файлу `update.bat` в папке проекта: окно останется открытым с результатом. Без
+   шага 4 дашборд обновляется только так, вручную.
 4. Включить автообновление — проверка раз в 30 минут, пока вы в Windows и запущен Docker Desktop:
    ```bash
    powershell -ExecutionPolicy Bypass -File .\install-autoupdate.ps1
