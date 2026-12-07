@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Цены по категориям в соглашении</title>
+<meta name="claude:search" content="Пошаговый иллюстрированный мануал по 1С:ERP с ценообразованием версии 2.5: как настроить индивидуальное соглашение с клиентом, чтобы товары разных ценовых групп продавались по разным ценам. Каждый шаг показан макетом экрана с пронумерованными выносками: ценовые группы, индивидуальный вид цены с формулами, установка цен, проверка в заказе клиента. Похоже на методичку или инструкцию для пользователей учётной системы.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: спокойная методичка для пользователя 1С — вывод сверху, потом шаги, без лишних слов.
+   IDEA: печатный учебный мануал с «таблицами-рисунками»: каждый шаг = экран с выносками-цифрами.
+   PICTURE: схема «одно соглашение → четыре правила по ценовым группам → четыре разные цены», ниже — макеты экранов.
+   COLOUR and TYPE: белый лист, чернила #10131a, кармин для выносок, прусская синь для путей меню; Literata; макеты — шрифт интерфейса.
+   LAYOUT: шапка с выводом и схемой, ряд ссылок на шаги, шаги «текст слева — экран справа», в конце приоритеты и ошибки. */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1217);--ink:light-dark(#10131a,#e7e9ee);--mute:light-dark(#545b68,#a3a9b5);--red:light-dark(#c1121f,#ff6b74);--blue:light-dark(#0b4f8a,#7fb6ea);--line:light-dark(#dfe2e8,#2a303a);--soft:light-dark(#f4f6f9,#171b22)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 Literata,Georgia,serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,64px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,4.4vw,48px);line-height:1.05;font-weight:600;text-wrap:balance;margin:0 0 18px;max-width:22ch}
+h2{font-size:28px;line-height:1.15;font-weight:600;text-wrap:balance;margin:0 0 10px}
+h3{font-size:17px;margin:22px 0 6px}
+p{margin:0 0 12px;max-width:68ch}
+.lead{font-size:19px;max-width:62ch}
+.note{font-size:14px;color:var(--mute)}
+pre,.scroll{overflow-x:auto}.scroll a{flex:none}code{overflow-wrap:anywhere}html{scroll-padding-top:72px}
+code{font-family:Consolas,"Courier New",monospace;font-size:.92em;background:var(--soft);padding:1px 5px;border-radius:4px}
+a{color:var(--blue)}
+/* hero scheme */
+.hero{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(24px,4vw,56px);align-items:center}
+.scheme{display:grid;grid-template-columns:minmax(0,4fr) 34px minmax(0,8fr);align-items:center;background:var(--soft);border:1px solid var(--line);border-radius:14px;padding:clamp(16px,2.4vw,28px)}
+.agr{background:var(--bg);border:1.5px solid var(--ink);border-radius:10px;padding:14px;box-shadow:0 6px 0 -2px var(--line)}
+.agr b{display:block;font-size:19px;line-height:1.2;margin-bottom:6px}
+.agr span{font-size:14px;color:var(--mute);display:block}
+.arr{height:2px;background:var(--ink);position:relative}.arr::after{content:"";position:absolute;right:-1px;top:-5px;border:6px solid transparent;border-left:8px solid var(--ink)}
+.rules{display:grid;gap:8px}
+.rule{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;align-items:center;background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:9px 12px;font-size:15px}
+.rule .g{font-weight:600}
+.rule code{background:none;padding:0;color:var(--blue);grid-column:1;grid-row:2;font-size:14px}.rule .price{grid-row:1/3;grid-column:2}
+.price{font:600 18px/1 Literata,serif;white-space:nowrap;text-align:right;color:var(--red)}
+.cap{grid-column:1/-1;font-size:13px;color:var(--mute);margin-top:12px}
+/* nav */
+.nav{display:flex;gap:8px;padding:12px max(5vw,16px);border-block:1px solid var(--line);background:var(--bg);font-size:15px}
+.nav a{padding:8px 12px;border-radius:999px;border:1px solid var(--line);text-decoration:none;color:var(--ink);white-space:nowrap}
+.nav a:hover,.nav a:focus-visible{border-color:var(--blue);color:var(--blue);outline:none}
+@media(min-width:900px){.nav{position:sticky;top:0;z-index:5}}
+/* steps */
+.step{display:grid;grid-template-columns:minmax(0,4.4fr) minmax(0,7.6fr);gap:clamp(20px,3.5vw,48px);align-items:start;padding-block:clamp(28px,4vw,52px);border-top:1px solid var(--line)}
+.num{font:600 15px/1 Literata,serif;color:var(--red);margin-bottom:8px;display:block}
+.path{font-size:15px;color:var(--blue);background:var(--soft);border-left:3px solid var(--blue);padding:8px 12px;border-radius:0 6px 6px 0;margin:10px 0 14px;max-width:none}
+.path b{font-weight:600}
+ol.co{list-style:none;padding:0;margin:0 0 12px;display:grid;gap:8px}
+ol.co li{display:grid;grid-template-columns:24px minmax(0,1fr);gap:10px;align-items:start}
+.n{display:inline-grid;place-items:center;width:21px;height:21px;border-radius:50%;background:#c1121f;color:#fff;font:700 12px/1 Arial,sans-serif;font-style:normal;flex:none;margin-top:3px;vertical-align:middle}
+.tip{border:1px solid var(--line);border-radius:10px;padding:12px 14px;font-size:15px;margin-top:12px}
+.tip b{color:var(--red)}
+/* 1C-like screens: always light, like a real screenshot */
+.scr{color-scheme:light;border:1px solid #a9adb3;border-radius:7px;background:#fff;color:#333;font:13px/1.4 Arial,Helvetica,sans-serif;box-shadow:0 14px 34px -16px rgba(0,0,0,.45);overflow:hidden}
+.scr .t{background:#f2f2f2;border-bottom:1px solid #d6d6d6;padding:9px 12px;font-size:17px;color:#3a3a3a;display:flex;gap:8px;align-items:center}
+.scr .t::before{content:"☆";color:#aaa;font-size:15px}
+.bar{display:flex;flex-wrap:wrap;gap:6px;padding:9px 12px 4px}
+.btn{border:1px solid #b6b6b6;border-radius:3px;background:linear-gradient(#fff,#ebebeb);padding:3px 10px;white-space:nowrap}
+.btn.y{background:linear-gradient(#ffe684,#f7cf2e);border-color:#d3a800;font-weight:700}
+.bd{padding:6px 12px 14px}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:5px 8px;margin:7px 0}
+.lb{color:#555;width:10.5em;flex:none}
+.in{border:1px solid #bcbcbc;border-radius:2px;padding:3px 7px;background:#fff;min-width:9em;flex:0 1 auto;color:#222}
+.dd::after{content:" ▾";color:#8a8a8a}
+.hl{outline:2px solid #c1121f;outline-offset:2px;border-radius:2px}
+.lk{color:#1f57b0;text-decoration:underline dotted}
+.tabs{display:flex;flex-wrap:wrap;border-bottom:1px solid #cfcfcf;margin:12px 0 8px}
+.tabs span{padding:5px 10px;color:#1f57b0}
+.tabs .on{border:1px solid #cfcfcf;border-bottom-color:#fff;margin-bottom:-1px;background:#fff;color:#222;border-radius:3px 3px 0 0;font-weight:700}
+.grp{border:1px solid #e0e0e0;border-radius:4px;padding:6px 10px;margin:8px 0}
+.grp>i{display:block;font-style:normal;color:#777;font-size:12px;margin-bottom:2px}
+.g1c{width:100%;border-collapse:collapse;font-size:12.5px}
+.g1c th{background:#f1f1f1;font-weight:normal;color:#555;text-align:left;padding:4px 7px;border:1px solid #dcdcdc;vertical-align:bottom}
+.g1c td{padding:4px 7px;border:1px solid #e6e6e6}.g1c td.r,.g1c td.f{white-space:nowrap}
+.g1c td.r,.g1c th.r{text-align:right}
+.g1c tr.sel td{background:#fff4c2}
+.g1c .f{font-family:Consolas,monospace;color:#0b4f8a}
+.red{color:#c1121f;font-weight:700}
+/* tables in text */
+table.t{border-collapse:collapse;width:100%;font-size:15px;margin:8px 0 6px}
+table.t th,table.t td{border-bottom:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+table.t th{font-weight:600}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:20px}
+.card{border:1px solid var(--line);border-radius:12px;padding:16px 18px;background:var(--bg)}
+.card h3{margin-top:0}
+ul.chk{padding-left:1.1em;margin:0}ul.chk li{margin:6px 0}
+footer{font-size:14px;color:var(--mute)}
+@media(max-width:900px){.hero,.step{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){
+ .scheme{grid-template-columns:minmax(0,1fr)}.arr{width:2px;height:22px;margin:0 auto}.arr::after{right:-5px;top:auto;bottom:-2px;border:6px solid transparent;border-top:8px solid var(--ink)}
+ .lb{width:100%}
+ table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}
+}
+@media(prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
+</style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script></head>
+<body>
+
+<header class="band"><div class="wrap hero">
+ <div>
+  <h1>Разные цены для разных категорий товаров в одном индивидуальном соглашении</h1>
+  <p class="lead">В 1С:ERP с ценообразованием 2.5 это делается так: к соглашению создаётся <b>свой индивидуальный вид цены</b>, а в нём — <b>отдельная формула для каждой ценовой группы</b> товаров. Заказ клиента по этому соглашению сам подставит нужную цену в каждую строку.</p>
+  <p class="note">Мануал для 1С:ERP Управление предприятием 2, редакция 2.5, версия ценообразования 2.5. Картинки — схематичные макеты экранов; в вашем релизе подписи и расположение полей могут немного отличаться. Названия товаров, партнёра и цены — условный пример.</p>
+ </div>
+ <figure class="scheme" style="margin:0" aria-label="Схема: одно соглашение и четыре правила цены">
+  <div class="agr"><b>Соглашение №&nbsp;12</b><span>Индивидуальное · «Стройснаб‑Север»</span><span style="margin-top:8px">Вид цены: <b style="display:inline;font-size:15px">Оптовая (Стройснаб)</b></span></div>
+  <div class="arr"></div>
+  <div class="rules">
+   <div class="rule"><span class="g">Электроинструмент</span><code>[Оптовая] × 0,95</code><span class="price">7 980 ₽</span></div>
+   <div class="rule"><span class="g">Расходные материалы</span><code>[Дилерская]</code><span class="price">72 ₽</span></div>
+   <div class="rule"><span class="g">Запчасти</span><code>[Розничная] × 0,90</code><span class="price">486 ₽</span></div>
+   <div class="rule"><span class="g">Остальные товары</span><code>[Оптовая]</code><span class="price">95 ₽</span></div>
+  </div>
+  <figcaption class="cap">Справа — цена одного товара из каждой группы: дрель (опт 8 400), отрезной диск (дилерская 72), угольные щётки (розница 540), перчатки (опт 95).</figcaption>
+ </figure>
+</div></header>
+
+<nav class="nav scroll" aria-label="Шаги">
+ <a href="#s1">1. Настройки</a><a href="#s2">2. Ценовые группы</a><a href="#s3">3. Базовые виды цен</a><a href="#s4">4. Соглашение</a><a href="#s5">5. Формулы по группам</a><a href="#s6">6. Установка цен</a><a href="#s7">7. Проверка</a><a href="#rules">Как выбирается цена</a><a href="#errors">Если не работает</a><a href="#old">Версия 2.0/2.4</a>
+</nav>
+
+<main class="band" style="padding-top:0"><div class="wrap">
+
+<section class="step" id="s1">
+ <div>
+  <span class="num">Шаг 1</span>
+  <h2>Убедитесь, что включено ценообразование 2.5 и несколько видов цен</h2>
+  <p class="path"><b>НСИ и администрирование</b> → Настройка НСИ и разделов → <b>CRM и маркетинг</b> → Маркетинг</p>
+  <ol class="co">
+   <li><i class="n">1</i><span>«Версия ценообразования» должна быть <b>2.5</b>. Если стоит 2.0 — нажмите «Начать переход» и пройдите помощник (делайте это вне рабочего времени и на копии базы сначала).</span></li>
+   <li><i class="n">2</i><span>Флажок «Несколько видов цен» должен быть включён — иначе индивидуальный вид цены создать не получится.</span></li>
+  </ol>
+  <p>Также в разделе <b>Продажи</b> тех же настроек должно быть включено использование соглашений с клиентами.</p>
+ </div>
+ <div class="scr" role="img" aria-label="Макет: настройки раздела CRM и маркетинг">
+  <div class="t">CRM и маркетинг</div>
+  <div class="bd">
+   <div class="grp"><i>Маркетинг</i>
+    <div class="row"><span class="lb">Версия ценообразования:</span><span class="in hl">2.5</span><i class="n">1</i><span class="lk">Начать переход</span></div>
+    <div class="row">☑ <span class="hl">Несколько видов цен</span><i class="n">2</i></div>
+    <div class="row">☑ Скидки, наценки</div>
+    <div class="row">☐ Ограничения по скидкам и наценкам</div>
+   </div>
+   <div class="grp"><i>CRM</i><div class="row">☑ Партнёры — клиенты и поставщики</div></div>
+  </div>
+ </div>
+</section>
+
+<section class="step" id="s2">
+ <div>
+  <span class="num">Шаг 2</span>
+  <h2>Разложите товары по ценовым группам — это и есть «категории» для цен</h2>
+  <p class="path"><b>CRM и маркетинг</b> → Настройки и справочники → <b>Ценовые группы</b> → Создать</p>
+  <p>Ценовая группа — отдельный признак номенклатуры, не путать с папками справочника. Создайте по группе на каждую категорию, для которой у клиента будет своя цена.</p>
+  <ol class="co">
+   <li><i class="n">1</i><span>Откройте карточку товара (<b>НСИ</b> → Номенклатура) и заполните поле «Ценовая группа».</span></li>
+   <li><i class="n">2</i><span>Для многих товаров сразу: выделите их в списке номенклатуры → <b>Ещё</b> → «Изменить выделенные…» → реквизит «Ценовая группа».</span></li>
+  </ol>
+  <div class="tip"><b>Важно.</b> Товары без ценовой группы считаются по «основной» формуле (шаг 5). Если категория должна иметь особую цену — группа у товара обязательна.</div>
+ </div>
+ <div style="display:grid;gap:16px">
+  <div class="scr" role="img" aria-label="Макет: карточка номенклатуры с полем Ценовая группа">
+   <div class="t">Дрель ударная DX‑600 (Номенклатура)</div>
+   <div class="bar"><span class="btn y">Записать и закрыть</span><span class="btn">Записать</span><span class="btn">Ещё ▾</span></div>
+   <div class="bd">
+    <div class="tabs"><span class="on">Основное</span><span>Описание</span><span>Хранение</span><span>Цены</span></div>
+    <div class="row"><span class="lb">Вид номенклатуры:</span><span class="in dd">Товар</span></div>
+    <div class="row"><span class="lb">Рабочее наименование:</span><span class="in">Дрель ударная DX‑600</span></div>
+    <div class="row"><span class="lb">Единица хранения:</span><span class="in dd">шт</span></div>
+    <div class="row"><span class="lb">Ценовая группа:</span><span class="in dd hl">Электроинструмент</span><i class="n">1</i></div>
+    <div class="row"><span class="lb">Ставка НДС:</span><span class="in dd">20%</span></div>
+   </div>
+  </div>
+  <div class="scr" role="img" aria-label="Макет: справочник Ценовые группы">
+   <div class="t">Ценовые группы</div>
+   <div class="bar"><span class="btn y">Создать</span><span class="btn">Найти…</span></div>
+   <div class="bd scroll"><table class="g1c"><tr><th>Наименование</th><th>Товаров</th></tr>
+    <tr class="sel"><td>Электроинструмент</td><td class="r">146</td></tr><tr><td>Расходные материалы</td><td class="r">512</td></tr><tr><td>Запчасти</td><td class="r">230</td></tr></table></div>
+  </div>
+ </div>
+</section>
+
+<section class="step" id="s3">
+ <div>
+  <span class="num">Шаг 3</span>
+  <h2>Проверьте общие виды цен, от которых будете считать</h2>
+  <p class="path"><b>CRM и маркетинг</b> → Настройки и справочники → <b>Виды цен</b></p>
+  <p>Формулы индивидуальной цены опираются на обычные (общие) виды цен — например «Оптовая», «Дилерская», «Розничная». На них должны быть установлены цены.</p>
+  <ol class="co">
+   <li><i class="n">1</i><span>Общие виды цен — база для формул. В формуле на них ссылаются по «Идентификатору для формул» из карточки вида цены (в квадратных скобках).</span></li>
+   <li><i class="n">2</i><span>Индивидуальный вид цены соглашения появится в этом списке после шага 4 — вручную создавать его не нужно.</span></li>
+  </ol>
+  <div class="tip"><b>Совет.</b> Признак «Цена включает НДС» у базовых видов и у индивидуального должен совпадать, иначе формула даст цены «с НДС от цены без НДС».</div>
+ </div>
+ <div class="scr" role="img" aria-label="Макет: список видов цен">
+  <div class="t">Виды цен</div>
+  <div class="bar"><span class="btn y">Создать</span><span class="btn">Найти…</span><span class="btn">Ещё ▾</span></div>
+  <div class="bd scroll"><table class="g1c">
+   <tr><th>Наименование</th><th>Использование</th><th>Способ задания цены</th><th>Идентификатор</th><th>НДС</th></tr>
+   <tr><td>Оптовая <i class="n">1</i></td><td>Общий</td><td>Вручную</td><td class="f">Оптовая</td><td>Вкл.</td></tr>
+   <tr><td>Дилерская</td><td>Общий</td><td>Вручную</td><td class="f">Дилерская</td><td>Вкл.</td></tr>
+   <tr><td>Розничная</td><td>Общий</td><td>По формуле</td><td class="f">Розничная</td><td>Вкл.</td></tr>
+   <tr class="sel"><td>Оптовая (Стройснаб) <i class="n">2</i></td><td><span class="red">Индивидуальный</span></td><td>По формуле</td><td class="f">ОптоваяСтройснаб</td><td>Вкл.</td></tr>
+  </table></div>
+ </div>
+</section>
+
+<section class="step" id="s4">
+ <div>
+  <span class="num">Шаг 4</span>
+  <h2>Создайте индивидуальное соглашение и выберите «Индивидуальный вид цены»</h2>
+  <p class="path"><b>Продажи</b> → Оптовые продажи → <b>Соглашения с клиентами</b> → Создать<br>или из карточки партнёра → ссылка «Соглашения»</p>
+  <ol class="co">
+   <li><i class="n">1</i><span>Укажите партнёра, организацию, срок действия.</span></li>
+   <li><i class="n">2</i><span>Поле «Типовое соглашение» оставьте <b>пустым</b>. Если соглашение подчинено типовому, цены берутся из типового и настройки ценообразования недоступны.</span></li>
+   <li><i class="n">3</i><span>Вкладка «Условия продаж», блок «Ценообразование»: переключите на «Индивидуальный вид цены».</span></li>
+   <li><i class="n">4</i><span>В поле общего вида цены оставьте базовый (например «Оптовая») — его будет уточнять индивидуальный. Нажмите ссылку <b>«Настроить»</b>: откроется карточка нового индивидуального вида цены, уже привязанного к этому соглашению.</span></li>
+  </ol>
+  <p class="note">Статус соглашения — «Действует», иначе его не выбрать в заказе.</p>
+ </div>
+ <div class="scr" role="img" aria-label="Макет: индивидуальное соглашение, вкладка Условия продаж">
+  <div class="t">Соглашение с клиентом № 12 от 01.12.2026</div>
+  <div class="bar"><span class="btn y">Записать и закрыть</span><span class="btn">Записать</span><span class="btn">Ещё ▾</span></div>
+  <div class="bd">
+   <div class="row"><span class="lb">Наименование:</span><span class="in">Стройснаб‑Север, опт 2027</span></div>
+   <div class="row"><span class="lb">Партнёр:</span><span class="in dd hl">Стройснаб‑Север</span><i class="n">1</i></div>
+   <div class="row"><span class="lb">Типовое соглашение:</span><span class="in dd hl" style="min-width:12em">&nbsp;</span><i class="n">2</i></div>
+   <div class="row"><span class="lb">Статус:</span><span class="in dd">Действует</span><span>с</span><span class="in" style="min-width:6em">01.01.2027</span><span>по</span><span class="in" style="min-width:6em">31.12.2027</span></div>
+   <div class="tabs"><span>Основное</span><span class="on">Условия продаж</span><span>Скидки (наценки)</span><span>Дополнительно</span></div>
+   <div class="grp"><i>Ценообразование</i>
+    <div class="row">○ Общий вид цены <span class="in dd">Оптовая</span></div>
+    <div class="row"><span class="hl">◉ Индивидуальный вид цены</span><i class="n">3</i><span class="in dd">Оптовая (Стройснаб)</span><span class="lk hl">Настроить</span><i class="n">4</i></div>
+    <div class="row"><span class="lb">Валюта:</span><span class="in dd">RUB</span>☑ Цена включает НДС</div>
+   </div>
+   <div class="grp"><i>Оплата</i><div class="row"><span class="lb">Форма оплаты:</span><span class="in dd">Безналичная</span></div></div>
+  </div>
+ </div>
+</section>
+
+<section class="step" id="s5">
+ <div>
+  <span class="num">Шаг 5</span>
+  <h2>В индивидуальном виде цены задайте формулу для каждой ценовой группы</h2>
+  <p class="path">Соглашение → Условия продаж → <b>Настроить</b> (или CRM и маркетинг → Виды цен → открыть индивидуальный вид)</p>
+  <ol class="co">
+   <li><i class="n">1</i><span>Проверьте, что вид цены предназначен для этого соглашения и уточняет общий вид «Оптовая» — после «Настроить» это заполнено.</span></li>
+   <li><i class="n">2</i><span>«Способ задания цены» → «Рассчитывается по формуле».</span></li>
+   <li><i class="n">3</i><span>Основная формула — для товаров, у которых нет ценовой группы или для их группы нет отдельной строки.</span></li>
+   <li><i class="n">4</i><span>В таблице «Уточнение по ценовым группам» добавьте строку на каждую категорию: ценовая группа + своя формула. Формула может брать <b>разные</b> базовые виды цен и проценты.</span></li>
+   <li><i class="n">5</i><span>Задайте округление (например, до 1 ₽) и нажмите «Записать и закрыть».</span></li>
+  </ol>
+  <div class="tip"><b>Нужны цены «руками», а не по формуле?</b> Выберите способ «Вводится вручную» и проставьте цены по каждому товару документом установки цен (шаг 6). Категории тогда удобно заполнять отбором по ценовой группе.</div>
+ </div>
+ <div class="scr" role="img" aria-label="Макет: карточка индивидуального вида цены с формулами по ценовым группам">
+  <div class="t">Оптовая (Стройснаб) (Вид цены)</div>
+  <div class="bar"><span class="btn y">Записать и закрыть</span><span class="btn">Записать</span><span class="btn">Ещё ▾</span></div>
+  <div class="bd">
+   <div class="row"><span class="lb">Наименование:</span><span class="in">Оптовая (Стройснаб)</span></div>
+   <div class="row"><span class="lb">Предназначен для:</span><span class="in dd hl">Соглашение № 12 «Стройснаб‑Север»</span><i class="n">1</i></div>
+   <div class="row"><span class="lb">Уточняет вид цены:</span><span class="in dd">Оптовая</span></div>
+   <div class="row"><span class="lb">Способ задания цены:</span><span class="in dd hl">Рассчитывается по формуле</span><i class="n">2</i></div>
+   <div class="row"><span class="lb">Основная формула:</span><span class="in hl f" style="font-family:Consolas,monospace;color:#0b4f8a">[Оптовая]</span><i class="n">3</i><span class="lk">Конструктор формул</span></div>
+   <div class="tabs"><span class="on">Уточнение по ценовым группам</span><span>Округление</span><span>Дополнительно</span></div>
+   <div class="bar" style="padding:0 0 6px"><span class="btn">Добавить</span><span class="btn">▲</span><span class="btn">▼</span></div>
+   <div class="scroll hl" style="outline-offset:0"><table class="g1c">
+    <tr><th>N</th><th>Ценовая группа</th><th>Формула</th><th>Пример</th></tr>
+    <tr><td>1</td><td>Электроинструмент</td><td class="f">[Оптовая] * 0.95</td><td>опт −5%</td></tr>
+    <tr><td>2</td><td>Расходные материалы</td><td class="f">[Дилерская]</td><td>как дилер</td></tr>
+    <tr><td>3</td><td>Запчасти</td><td class="f">[Розничная] * 0.9</td><td>розница −10%</td></tr>
+   </table></div>
+   <div class="row" style="margin-top:8px"><i class="n">4</i><span>строка на каждую категорию</span></div>
+   <div class="row"><span class="lb">Округлять до:</span><span class="in dd">1,00</span><span class="in dd">По арифметическим правилам</span><i class="n">5</i></div>
+  </div>
+ </div>
+</section>
+
+<section class="step" id="s6">
+ <div>
+  <span class="num">Шаг 6</span>
+  <h2>Рассчитайте и зарегистрируйте цены документом «Установка цен номенклатуры»</h2>
+  <p class="path"><b>CRM и маркетинг</b> → Ценообразование → <b>Установка цен номенклатуры</b> → Создать</p>
+  <p>Формула сама по себе цен не создаёт: их нужно рассчитать и провести документом. Только после этого цены появятся в заказах.</p>
+  <ol class="co">
+   <li><i class="n">1</i><span>Выберите индивидуальный вид цены «Оптовая (Стройснаб)». Базовые виды цен для наглядности можно добавить колонками.</span></li>
+   <li><i class="n">2</i><span>«Заполнить» → по ценовым группам (или все товары, у которых есть базовая цена).</span></li>
+   <li><i class="n">3</i><span>«Рассчитать цены» — колонка индивидуального вида заполнится по формулам своей группы. При необходимости поправьте отдельную цену вручную.</span></li>
+   <li><i class="n">4</i><span>«Провести и закрыть». Когда поменяются базовые цены — создайте новый документ и пересчитайте.</span></li>
+  </ol>
+ </div>
+ <div class="scr" role="img" aria-label="Макет: документ установки цен с рассчитанными ценами">
+  <div class="t">Установка цен номенклатуры (создание)</div>
+  <div class="bar"><span class="btn y hl">Провести и закрыть</span><i class="n">4</i><span class="btn">Записать</span><span class="btn">Провести</span></div>
+  <div class="bd">
+   <div class="row"><span class="lb">Дата:</span><span class="in">01.01.2027 0:00:00</span></div>
+   <div class="row"><span class="lb">Виды цен:</span><span class="in dd hl">Оптовая (Стройснаб); Оптовая; Дилерская; Розничная</span><i class="n">1</i></div>
+   <div class="bar" style="padding:6px 0"><span class="btn hl">Заполнить ▾</span><i class="n">2</i><span class="btn hl">Рассчитать цены</span><i class="n">3</i><span class="btn">Изменить цены…</span></div>
+   <div class="scroll"><table class="g1c">
+    <tr><th>Номенклатура</th><th>Ценовая группа</th><th class="r">Оптовая</th><th class="r">Дилерская</th><th class="r">Розничная</th><th class="r">Оптовая (Стройснаб)</th></tr>
+    <tr><td>Дрель ударная DX‑600</td><td>Электроинструмент</td><td class="r">8 400</td><td class="r">7 900</td><td class="r">10 900</td><td class="r red">7 980</td></tr>
+    <tr><td>Шуруповёрт SV‑18</td><td>Электроинструмент</td><td class="r">6 200</td><td class="r">5 800</td><td class="r">7 990</td><td class="r red">5 890</td></tr>
+    <tr><td>Диск отрезной 125 мм</td><td>Расходные материалы</td><td class="r">85</td><td class="r">72</td><td class="r">110</td><td class="r red">72</td></tr>
+    <tr><td>Щётки угольные CB‑7</td><td>Запчасти</td><td class="r">450</td><td class="r">420</td><td class="r">540</td><td class="r red">486</td></tr>
+    <tr><td>Перчатки рабочие</td><td></td><td class="r">95</td><td class="r">88</td><td class="r">140</td><td class="r red">95</td></tr>
+   </table></div>
+  </div>
+ </div>
+</section>
+
+<section class="step" id="s7">
+ <div>
+  <span class="num">Шаг 7</span>
+  <h2>Проверьте в заказе: у каждой категории — своя цена</h2>
+  <p class="path"><b>Продажи</b> → Оптовые продажи → <b>Заказы клиентов</b> → Создать</p>
+  <ol class="co">
+   <li><i class="n">1</i><span>Выберите клиента — соглашение № 12 подставится само (или выберите его вручную).</span></li>
+   <li><i class="n">2</i><span>Добавьте товары из разных групп: вид цены во всех строках один — «Оптовая (Стройснаб)», а цены рассчитаны по разным формулам.</span></li>
+  </ol>
+  <p>Ещё быстрее проверить через отчёт <b>CRM и маркетинг → Прайс‑лист</b> с отбором по соглашению клиента.</p>
+ </div>
+ <div class="scr" role="img" aria-label="Макет: заказ клиента с ценами по соглашению">
+  <div class="t">Заказ клиента (создание)</div>
+  <div class="bar"><span class="btn y">Провести и закрыть</span><span class="btn">Записать</span><span class="btn">Провести</span></div>
+  <div class="bd">
+   <div class="row"><span class="lb">Клиент:</span><span class="in dd">Стройснаб‑Север</span></div>
+   <div class="row"><span class="lb">Соглашение:</span><span class="in dd hl">Стройснаб‑Север, опт 2027</span><i class="n">1</i></div>
+   <div class="tabs"><span>Основное</span><span class="on">Товары (5)</span><span>Доставка</span><span>Дополнительно</span></div>
+   <div class="scroll hl" style="outline-offset:0"><table class="g1c">
+    <tr><th>Номенклатура</th><th class="r">Кол‑во</th><th>Вид цены</th><th class="r">Цена</th><th class="r">Сумма</th></tr>
+    <tr><td>Дрель ударная DX‑600</td><td class="r">2</td><td>Оптовая (Стройснаб)</td><td class="r red">7 980,00</td><td class="r">15 960,00</td></tr>
+    <tr><td>Шуруповёрт SV‑18</td><td class="r">3</td><td>Оптовая (Стройснаб)</td><td class="r red">5 890,00</td><td class="r">17 670,00</td></tr>
+    <tr><td>Диск отрезной 125 мм</td><td class="r">100</td><td>Оптовая (Стройснаб)</td><td class="r red">72,00</td><td class="r">7 200,00</td></tr>
+    <tr><td>Щётки угольные CB‑7</td><td class="r">10</td><td>Оптовая (Стройснаб)</td><td class="r red">486,00</td><td class="r">4 860,00</td></tr>
+    <tr><td>Перчатки рабочие</td><td class="r">50</td><td>Оптовая (Стройснаб)</td><td class="r red">95,00</td><td class="r">4 750,00</td></tr>
+   </table></div>
+   <div class="row" style="justify-content:flex-end;margin-top:8px"><i class="n">2</i><span>Всего: <b>50 440,00</b> RUB</span></div>
+  </div>
+ </div>
+</section>
+
+<section class="step" id="rules" style="display:block">
+ <h2>Как 1С выбирает цену для строки заказа</h2>
+ <p>Порядок проверки при заполнении цены по индивидуальному соглашению:</p>
+ <div class="scroll"><table class="t stack">
+  <thead><tr><th>Ситуация с товаром</th><th>Какая цена подставится</th><th>Пример</th></tr></thead>
+  <tbody>
+   <tr><td>Есть цена по индивидуальному виду на дату заказа</td><td>Индивидуальная, рассчитанная по формуле своей ценовой группы</td><td>Дрель → 7 980</td></tr>
+   <tr><td>Ценовой группы нет или для неё нет строки в таблице</td><td>Индивидуальная, рассчитанная по основной формуле</td><td>Перчатки → 95</td></tr>
+   <tr><td>По индивидуальному виду цена не установлена (товар не попал в документ установки цен)</td><td>Цена общего вида, который уточняется, — «Оптовая»</td><td>Новый товар → опт</td></tr>
+   <tr><td>Нет цены ни там, ни там</td><td>Пусто — менеджер увидит незаполненную цену</td><td>—</td></tr>
+  </tbody>
+ </table></div>
+ <p class="note">Скидки и наценки из вкладки «Скидки (наценки)» соглашения применяются уже после выбора цены.</p>
+</section>
+
+<section class="step" id="errors" style="display:block">
+ <h2>Если цены не подставляются как надо</h2>
+ <div class="cols">
+  <div class="card"><h3>Везде «оптовая», формулы не работают</h3><ul class="chk"><li>Не проведён документ «Установка цен номенклатуры» по индивидуальному виду цены.</li><li>Дата документа установки цен позже даты заказа.</li><li>В соглашении стоит «Общий вид цены», а не «Индивидуальный».</li></ul></div>
+  <div class="card"><h3>Категория считается по основной формуле</h3><ul class="chk"><li>У товара не заполнена «Ценовая группа».</li><li>Группа в карточке товара не та, что в таблице «Уточнение по ценовым группам».</li></ul></div>
+  <div class="card"><h3>Настройки ценообразования в соглашении недоступны</h3><ul class="chk"><li>Заполнено поле «Типовое соглашение» — очистите его.</li><li>Выключен флажок «Несколько видов цен» (шаг 1).</li></ul></div>
+  <div class="card"><h3>Цены разошлись после подорожания</h3><ul class="chk"><li>Изменили базовую «Оптовую», но не пересчитали индивидуальную — создайте новый документ установки цен и нажмите «Рассчитать цены».</li><li>Проверьте флаг «Цена включает НДС» у базового и индивидуального видов.</li></ul></div>
+ </div>
+</section>
+
+<section class="step" id="old" style="display:block">
+ <h2>Если у вас ценообразование 2.0/2.4 или вы читаете старую инструкцию</h2>
+ <p>В прежних версиях виды цен по ценовым группам задавались прямо в карточке соглашения — на вкладках «Уточнение по ценовым группам» и «Уточнение цен по товарам». В версии 2.5 эти уточнения перенесены в отдельный индивидуальный вид цены (ссылка «Настроить», шаг 4). При переходе через помощник старые уточнения превращаются в индивидуальные виды цен автоматически — после перехода проверьте их по шагам 5–7.</p>
+</section>
+
+<footer>Для 1С:ERP 2.5 с ценообразованием 2.5. Перед изменениями в рабочей базе проверьте настройку на копии.</footer>
+</div></main>
+</body>
+</html>
