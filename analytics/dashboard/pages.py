@@ -10,6 +10,8 @@ import csv
 import io
 import tomllib
 from collections import defaultdict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from urllib.parse import urlencode, urlsplit
@@ -743,7 +745,14 @@ def report_page(conn: psycopg.Connection, settings: Settings, f: Filters) -> dic
 
     Собирается из тех же построителей, что разделы дашборда, — цифры и выводы совпадают с ними.
     """
+    with request_memo():
+        return _report_page(conn, settings, f)
+
+
+def _report_page(conn: psycopg.Connection, settings: Settings, f: Filters) -> dict:
     m, yoy_partial = _site_basics(conn, f)
+    # полный E-mail — первым: «Главное» и рекомендации возьмут его из расчёта запроса, а не посчитают свой, лёгкий
+    email = safe("E-mail", lambda: email_page(conn, settings, f), NO_EMAIL)
     main = safe("Главное за месяц", lambda: overview(conn, settings, f), {"summary": ins.Summary([]), "skipped": []})
     search = safe("Поиск Яндекса", lambda: search_page(conn, settings, f), {})
     demand = safe("Спрос (Вордстат)", lambda: demand_page(conn, settings, f))
@@ -765,7 +774,6 @@ def report_page(conn: psycopg.Connection, settings: Settings, f: Filters) -> dic
     sales = safe("Продажи (Битрикс24 и 1С)", lambda: sales_page(conn, settings, f), NO_SALES)
     if sales["stats"]:
         kpi.insert(1, ("Продажи: новые клиенты (Битрикс24 и 1С)", sales["tiles"]))
-    email = safe("E-mail", lambda: email_page(conn, settings, f), NO_EMAIL)
     if email["stats"]["campaigns"]:
         kpi.append(("E-mail (UniSender и Метрика)", email["tiles"]))
     sections += [("Продажи (Битрикс24 и 1С)", sales.get("summary")), ("E-mail", email.get("summary")),
@@ -870,7 +878,12 @@ def _crm_tiles(f: Filters, s: dict, prev: dict | None) -> list[Tile]:
 
 
 def sales_page(conn: psycopg.Connection, settings: Settings, f: Filters) -> dict:
-    """Продажи по выгрузкам Битрикс24 и 1С за месяц: от заявки до заказа, звонки по менеджерам и линиям."""
+    """Продажи по выгрузкам Битрикс24 и 1С за месяц: от заявки до заказа, звонки по менеджерам и линиям.
+    За один запрос считается один раз."""
+    return _memoized(("sales", f.counter_id, f.audience, f.month), lambda: _sales_page(conn, settings, f))
+
+
+def _sales_page(conn: psycopg.Connection, settings: Settings, f: Filters) -> dict:
     primary = not settings.metrika_counters or f.counter_id == settings.metrika_counters[0]
     s = crm_stats(conn, f.month) if primary else None
     if s is None:
@@ -1582,9 +1595,45 @@ def dev_action(conn: psycopg.Connection, settings: Settings, f: Filters,
 
 # ----- E-mail -----
 
+# Тяжёлые расчёты, которые нужны нескольким частям одной страницы (отчёт за месяц: «Главное», рекомендации, E-mail),
+# считаются один раз за запрос.
+_memo: ContextVar[dict | None] = ContextVar("page_memo", default=None)
+
+
+@contextmanager
+def request_memo():
+    """На время построения одной страницы: email_data и sales_page с теми же фильтрами считаются один раз."""
+    if _memo.get() is not None:
+        yield
+        return
+    token = _memo.set({})
+    try:
+        yield
+    finally:
+        _memo.reset(token)
+
+
+def _memoized(key: tuple, build):
+    memo = _memo.get()
+    if memo is None:
+        return build()
+    if key not in memo:
+        memo[key] = build()
+    return memo[key]
+
+
 def email_data(conn: psycopg.Connection, settings: Settings, f: Filters, light: bool = False) -> dict:
     """Раздел E-mail. light — только то, что нужно рекомендациям (Обзор, «Рекомендации»): без списков получателей и
-    без тяжёлых расчётов «рассылка → покупка товара из неё»."""
+    без тяжёлых расчётов «рассылка → покупка товара из неё». За один запрос считается один раз (полный годится и
+    вместо лёгкого)."""
+    base = ("email", f.counter_id, f.audience, f.month)
+    memo = _memo.get()
+    if light and memo is not None and base + (False,) in memo:
+        return memo[base + (False,)]
+    return _memoized(base + (light,), lambda: _email_data(conn, settings, f, light))
+
+
+def _email_data(conn: psycopg.Connection, settings: Settings, f: Filters, light: bool) -> dict:
     campaigns = q.email_campaigns(conn, f.counter_id, f.audience, f.month)
     source = next((r for r in q.slice_rows(conn, f.counter_id, f.audience, "source", f.month) if r["dim_key"] == "email"),
                   None)

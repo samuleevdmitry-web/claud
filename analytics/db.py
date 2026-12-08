@@ -22,7 +22,10 @@ def connect(url: str, statement_timeout_ms: int | None = None) -> psycopg.Connec
     # в соединении PostgreSQL берёт общий план, и выборки из представлений Метрики идут минуты вместо долей секунды.
     # statement_timeout_ms — предел для одного запроса (страницы дашборда): долгий запрос прерывается, блок страницы
     # пишет об этом, а не висит.
-    options = f"-c statement_timeout={statement_timeout_ms}" if statement_timeout_ms else ""
+    # jit=off: запросы с CTE по массивам (почты, телефоны) PostgreSQL оценивает в миллионы условных единиц и
+    # компилирует через LLVM — компиляция идёт секунды и ест память, а сам запрос — доли секунды (рассылки и заказы:
+    # 2,6 с с JIT против 0,2 с без него). Отчёт за месяц делает десятки таких запросов.
+    options = "-c jit=off" + (f" -c statement_timeout={statement_timeout_ms}" if statement_timeout_ms else "")
     return psycopg.connect(url, autocommit=True, prepare_threshold=None, options=options)
 
 

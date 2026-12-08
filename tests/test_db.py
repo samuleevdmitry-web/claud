@@ -278,3 +278,10 @@ def test_backfill_repeats_pages_broken_in_the_middle(conn):
     for month in (AUG, date(2026, 9, 1)):
         db.replace_month_pages(conn, COUNTER, month, [PageRow(month, "page", "/", 10, 5)], [])
     assert missing_reports(conn, settings) == {}
+
+
+def test_connections_run_without_jit():
+    """JIT в PostgreSQL компилировал запросы рассылок секундами (сам запрос — доли секунды): соединения без него."""
+    with db.connect(TEST_DATABASE_URL, 60_000) as conn:
+        assert conn.execute("SHOW jit").fetchone() == ("off",)
+        assert conn.execute("SHOW statement_timeout").fetchone() == ("1min",)

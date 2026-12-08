@@ -127,7 +127,8 @@ def render(request: Request, page: str, build: Callable[..., dict], site: int | 
                 context.update(pages.status_page(conn, settings, None), empty=True)
                 template = "empty.html"
             else:
-                context.update(build(conn, settings, f, **kwargs) or {})
+                with pages.request_memo():
+                    context.update(build(conn, settings, f, **kwargs) or {})
     except psycopg.errors.QueryCanceled:
         guard.log.exception("раздел %s: запрос дольше минуты", page)
         context.update(error="Раздел не построен: запрос к базе выполнялся дольше минуты. Обычно так бывает, пока сборщик "

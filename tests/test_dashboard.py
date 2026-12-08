@@ -620,6 +620,25 @@ def test_overview_skips_heavy_mailing_purchases(client, monkeypatch):
 
 
 @needs_db
+def test_report_computes_email_once(client, monkeypatch):
+    """Отчёт за месяц берёт E-mail для «Главного», рекомендаций и раздела E-mail из одного расчёта."""
+    from analytics.dashboard import queries as q
+
+    sep = date(2026, 9, 1)
+    with db.connect(TEST_DATABASE_URL) as conn:
+        sync_metrika(conn, FakeMetrikaClient([], {("month", "total"): [(sep, [], [1000, 800, 2500, 20.0, 2.5, 150.0], {})]}),
+                     42, frozenset(), "lastsign", since=sep, until=date(2026, 9, 30), today=date(2026, 10, 2),
+                     log=lambda _: None)
+    calls = []
+    real = q.email_campaigns
+    monkeypatch.setattr(q, "email_campaigns", lambda *a, **k: calls.append(1) or real(*a, **k))
+    assert client.get("/report", params={"month": "2026-09"}).status_code == 200
+    assert len(calls) == 2  # один расчёт E-mail: месяц и прошлый месяц
+    client.get("/email", params={"month": "2026-09"})
+    assert len(calls) == 4  # новый запрос — новый расчёт
+
+
+@needs_db
 def test_monthly_report_file(client, tmp_path, monkeypatch):
     aug, sep = date(2026, 8, 1), date(2026, 9, 1)
     data = {("month", "total"): [(aug, [], [1000, 800, 2500, 20.0, 2.5, 150.0], {1: (10, 9)}),

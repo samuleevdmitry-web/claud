@@ -777,16 +777,22 @@ def _client_contacts(src: str) -> str:
         SELECT client_hash FROM orders_1c CROSS JOIN LATERAL unnest(email_hashes) e
         WHERE client_hash IS NOT NULL GROUP BY client_hash HAVING count(DISTINCT e) > 5
     ),
-    same AS MATERIALIZED (
-        SELECT s.order_no, x.email_hashes, x.phone_hashes FROM {src} s JOIN orders_1c x ON x.client_hash = s.client_hash
-        WHERE s.client_hash NOT IN (SELECT client_hash FROM crowd)
-        UNION ALL
-        SELECT order_no, email_hashes, phone_hashes FROM {src}
+    client_c AS MATERIALIZED (  -- адреса и телефоны клиента 1С по всем его заказам — один раз на клиента, а не
+                                -- «заказ × все заказы клиента» (у крупного клиента с сотнями заказов это квадрат)
+        SELECT x.client_hash, e AS email_hash, NULL::text AS phone_hash
+        FROM orders_1c x CROSS JOIN LATERAL unnest(x.email_hashes) e
+        WHERE x.client_hash IN (SELECT client_hash FROM {src}) AND x.client_hash NOT IN (SELECT client_hash FROM crowd)
+        UNION
+        SELECT x.client_hash, NULL::text, p
+        FROM orders_1c x CROSS JOIN LATERAL unnest(x.phone_hashes) p
+        WHERE x.client_hash IN (SELECT client_hash FROM {src}) AND x.client_hash NOT IN (SELECT client_hash FROM crowd)
     ),
     own AS MATERIALIZED (
-        SELECT order_no, e AS email_hash, NULL::text AS phone_hash FROM same CROSS JOIN LATERAL unnest(email_hashes) e
+        SELECT s.order_no, c.email_hash, c.phone_hash FROM {src} s JOIN client_c c USING (client_hash)
         UNION
-        SELECT order_no, NULL::text, p FROM same CROSS JOIN LATERAL unnest(phone_hashes) p
+        SELECT order_no, e, NULL::text FROM {src} CROSS JOIN LATERAL unnest(email_hashes) e
+        UNION
+        SELECT order_no, NULL::text, p FROM {src} CROSS JOIN LATERAL unnest(phone_hashes) p
     ),
     comp AS MATERIALIZED (
         SELECT s.order_no, c.company_id FROM {src} s JOIN companies c ON c.company_key = s.company_key
