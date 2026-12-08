@@ -829,7 +829,7 @@ def recommendations(conn: psycopg.Connection, settings: Settings, f: Filters, pf
                      "country")},
     }
     sales = safe("Продажи (Битрикс24 и 1С)", lambda: sales_page(conn, settings, f), NO_SALES)  # по основному сайту
-    email = safe("E-mail", lambda: email_data(conn, settings, f), NO_EMAIL)
+    email = safe("E-mail", lambda: email_data(conn, settings, f, light=True), NO_EMAIL)
     recs = ins.recommend(data) + ins.crm_recommend(sales["stats"]) + ins.email_recommend(
         email["stats"], email.get("campaigns", []), email.get("mail"))
     return sorted(recs, key=lambda r: r.priority)
@@ -1582,7 +1582,9 @@ def dev_action(conn: psycopg.Connection, settings: Settings, f: Filters,
 
 # ----- E-mail -----
 
-def email_data(conn: psycopg.Connection, settings: Settings, f: Filters) -> dict:
+def email_data(conn: psycopg.Connection, settings: Settings, f: Filters, light: bool = False) -> dict:
+    """Раздел E-mail. light — только то, что нужно рекомендациям (Обзор, «Рекомендации»): без списков получателей и
+    без тяжёлых расчётов «рассылка → покупка товара из неё»."""
     campaigns = q.email_campaigns(conn, f.counter_id, f.audience, f.month)
     source = next((r for r in q.slice_rows(conn, f.counter_id, f.audience, "source", f.month) if r["dim_key"] == "email"),
                   None)
@@ -1640,8 +1642,8 @@ def email_data(conn: psycopg.Connection, settings: Settings, f: Filters) -> dict
             "limit": q.LIST_LIMIT,
         }
 
-    lists = safe("Списки получателей", lists_part) if primary and campaigns else None
-    items_info = safe("Позиции рассылок", lambda: q.has_mailing_items(conn)) if primary else None
+    lists = safe("Списки получателей", lists_part) if primary and campaigns and not light else None
+    items_info = safe("Позиции рассылок", lambda: q.has_mailing_items(conn)) if primary and not light else None
     items = safe("Рассылки и покупки товаров из них", items_part) if items_info else None
 
     def carry_part():

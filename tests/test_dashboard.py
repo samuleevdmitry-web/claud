@@ -598,6 +598,28 @@ def test_smm_dzen_card_metrika_and_manual_followers(client, monkeypatch):
 
 
 @needs_db
+def test_overview_skips_heavy_mailing_purchases(client, monkeypatch):
+    """Обзору и рекомендациям не нужен расчёт «рассылка → покупка»: тяжёлые запросы не выполняются."""
+    from analytics.dashboard import queries as q
+
+    sep = date(2026, 9, 1)
+    with db.connect(TEST_DATABASE_URL) as conn:
+        sync_metrika(conn, FakeMetrikaClient([], {("month", "total"): [(sep, [], [1000, 800, 2500, 20.0, 2.5, 150.0], {})]}),
+                     42, frozenset(), "lastsign", since=sep, until=date(2026, 9, 30), today=date(2026, 10, 2),
+                     log=lambda _: None)
+        conn.execute("INSERT INTO mailing_items (mailing, mailing_date, item, item_norm) VALUES "
+                     "('Лён', '2026-09-03', 'Лён', 'лён')")
+
+    calls = []
+    real = q.mail_item_orders
+    monkeypatch.setattr(q, "mail_item_orders", lambda *a, **k: calls.append(1) or real(*a, **k))
+    assert client.get("/").status_code == 200 and client.get("/recs").status_code == 200
+    assert calls == []
+    client.get("/email", params={"month": "2026-09"})
+    assert calls  # на странице E-mail расчёт есть
+
+
+@needs_db
 def test_monthly_report_file(client, tmp_path, monkeypatch):
     aug, sep = date(2026, 8, 1), date(2026, 9, 1)
     data = {("month", "total"): [(aug, [], [1000, 800, 2500, 20.0, 2.5, 150.0], {1: (10, 9)}),
