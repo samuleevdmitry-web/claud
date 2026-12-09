@@ -227,11 +227,25 @@ ul.plain { margin: 0; padding-left: 18px; font-size: 14px; }
 .alert-bad .alert-icon { background: var(--status-bad); color: #fff; }
 
 /* Отчёт за месяц */
-.report-actions { display: flex; justify-content: flex-end; align-items: center; gap: 16px; margin-top: 8px; flex-wrap: wrap; }
-.deck-button { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border-radius: 8px;
-  background: var(--series-1); color: #fff; font-weight: 600; text-decoration: none; }
-.deck-button:hover { filter: brightness(1.08); }
-.deck-button.is-busy { cursor: progress; opacity: 0.85; pointer-events: none; }
+/* Кнопки страницы в шапке, справа от заголовка: основная — залитая, остальные — с рамкой; одной высоты */
+.page-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+.action-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 40px;
+  padding: 0 16px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface);
+  color: var(--text-primary); font: inherit; font-size: 14px; font-weight: 600; line-height: 1; white-space: nowrap;
+  text-decoration: none; cursor: pointer; transition: border-color 0.15s ease, filter 0.15s ease; }
+.action-button:hover { border-color: var(--text-secondary); }
+.action-button:focus-visible { outline: 2px solid var(--series-1); outline-offset: 2px; }
+.action-button svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round; }
+.action-button.primary { background: var(--series-1); border-color: var(--series-1); color: #fff; }
+.action-button.primary:hover { filter: brightness(1.08); }
+.action-button.is-busy { cursor: progress; opacity: 0.85; pointer-events: none; }
+.action-button.is-busy svg { display: none; }
+@media (max-width: 640px) {
+  .topbar { flex-wrap: wrap; }
+  .page-actions { margin-left: 0; width: 100%; justify-content: stretch; }
+  .page-actions .action-button { flex: 1 1 auto; }
+}
 .plain-list { margin: 8px 0 0; padding-left: 20px; font-size: 14px; }
 .plain-list li { margin: 6px 0; }
 .note-list { color: var(--text-secondary); }
@@ -239,7 +253,7 @@ ul.plain { margin: 0; padding-left: 18px; font-size: 14px; }
 .report-kpi .tile-delta { font-size: 13px; }
 body.report-file .main { margin-left: 0; max-width: 1100px; margin-inline: auto; padding: 24px 16px 48px; }
 @media print {
-  .sidebar, .overlay, .filters, .menu-button, .report-actions, .link-button { display: none !important; }
+  .sidebar, .overlay, .filters, .menu-button, .page-actions, .link-button { display: none !important; }
   .main { margin-left: 0 !important; padding: 0 !important; }
   body { background: #fff; }
   .card { break-inside: avoid; box-shadow: none; }
@@ -260,6 +274,7 @@ details.list { border-top: 1px solid var(--grid); padding: 10px 0 4px; }
 details.list > summary { cursor: pointer; font-weight: 500; }
 details.list[open] > summary { margin-bottom: 8px; }
 .people ul { margin: 6px 0 0; padding-left: 18px; columns: 2; }
+.card.funnel { overflow-x: auto; }
 .funnel .funnel-bar { display: block; height: 14px; border-radius: 3px; background: var(--series-1); min-width: 2px; }
 .funnel .bar-col { width: 30%; }
 .small { font-size: 12px; }
@@ -375,14 +390,14 @@ body.is-loading { cursor: progress; }
 body.is-loading .main { opacity: 0.6; transition: opacity 0.3s 0.2s; }
 @keyframes loading-slide { from { background-position: -40% 0; } to { background-position: 140% 0; } }
 button.is-busy { cursor: progress; opacity: 0.85; }
-button.is-busy::before, .deck-button.is-busy::before {
+button.is-busy::before, .action-button.is-busy::before {
   content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: -2px;
   border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin 0.7s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
   body.is-loading .loading-bar { animation: none; background-size: 100% 100%; }
-  button.is-busy::before, .deck-button.is-busy::before { animation: none; }
+  button.is-busy::before, .action-button.is-busy::before { animation: none; }
 }
 
 /* Разработка: одинаковые колонки во всех таблицах задач */

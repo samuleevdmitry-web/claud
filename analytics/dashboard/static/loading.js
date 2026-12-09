@@ -7,6 +7,11 @@
     body.classList.add("is-loading");
   }
 
+  // подпись кнопки: у кнопок с иконкой — отдельный span, чтобы «Загрузка…» не стирала иконку
+  function labelOf(el) {
+    return el.querySelector(".action-label") || el;
+  }
+
   function reset() {
     body.classList.remove("is-loading");
     document.querySelectorAll("form[data-sending]").forEach((form) => {
@@ -15,7 +20,7 @@
     });
     document.querySelectorAll(".is-busy").forEach((btn) => {
       btn.classList.remove("is-busy");
-      if (btn.dataset.label) btn.textContent = btn.dataset.label;
+      if (btn.dataset.label) labelOf(btn).textContent = btn.dataset.label;
     });
   }
 
@@ -25,8 +30,8 @@
     form.dataset.sending = "1";
     const btn = e.submitter && e.submitter.tagName === "BUTTON" ? e.submitter : form.querySelector("button[type=submit]");
     if (btn) {
-      btn.dataset.label = btn.textContent;
-      btn.textContent = btn.dataset.busy || "Загрузка…";
+      btn.dataset.label = labelOf(btn).textContent;
+      labelOf(btn).textContent = btn.dataset.busy || "Загрузка…";
       btn.classList.add("is-busy");
     }
     // поля выключаются после отправки — иначе нажатая кнопка не передаст своё значение
@@ -47,8 +52,8 @@
     if (!a || e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
     if (a.dataset.busy) {  // файл собирается на сервере несколько секунд: показать это на кнопке, страница остаётся
       if (a.classList.contains("is-busy")) { e.preventDefault(); return; }
-      a.dataset.label = a.textContent;
-      a.textContent = a.dataset.busy;
+      a.dataset.label = labelOf(a).textContent;
+      labelOf(a).textContent = a.dataset.busy;
       a.classList.add("is-busy");
       setTimeout(reset, 12000);
       return;

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import date
@@ -91,7 +92,19 @@ def _schema_version() -> str:
     return max(names)[:3].lstrip("0") if names else "?"
 
 
+def _static_version() -> str:
+    """Отпечаток файлов static: он в адресах стилей и скриптов, поэтому после обновления браузер не берёт старые
+    из своего кэша — иначе новые кнопки и блоки показываются без оформления."""
+    h = hashlib.sha1()
+    for path in sorted((HERE / "static").rglob("*")):
+        if path.is_file():
+            h.update(str(path.relative_to(HERE)).encode())
+            h.update(path.read_bytes())
+    return h.hexdigest()[:10]
+
+
 templates.env.globals["app_version"] = _schema_version()
+templates.env.globals["static_version"] = _static_version()
 
 templates.env.filters.update(
     urlencode_pairs=urlencode_pairs,

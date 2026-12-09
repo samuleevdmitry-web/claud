@@ -138,6 +138,10 @@ def test_report_button_downloads_deck_with_pluses_only(client, monkeypatch):
     seed_metrika()
     page = client.get("/report", params={"month": "2026-11"}).text
     assert "Преза для совещания" in page and "/report/deck?site=42&amp;month=2026-11" in page
+    # кнопки — в шапке страницы, оформлены; стили — с отпечатком версии, чтобы браузер не взял старые из кэша
+    header = page[page.index('<header class="topbar">'):page.index("</header>")]
+    assert 'class="action-button primary"' in header and "Печать или PDF" in header
+    assert "dashboard.css?v=" in page and "loading.js?v=" in page
 
     # в отчёте есть и минусы, и вопросы — в презентацию попадают только плюсы
     from analytics import insights as ins

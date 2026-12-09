@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Аналитика{% endblock %}{% if f %} · {{ f.site.site or f.site.name }}{% endif %}</title>
-  <link rel="stylesheet" href="{{ url_for('static', path='dashboard.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', path='dashboard.css') }}?v={{ static_version }}">
 </head>
 <body>
 <div class="loading-bar" role="progressbar" aria-label="Загрузка" aria-hidden="true"></div>
@@ -61,6 +61,7 @@
       <h1>{{ self.title() }}</h1>
       {% if f %}<div class="subtitle">{{ f.month|month }} · сравнение с {{ f.prev|month_with }}{% if audience_switch %} · {{ audiences[f.audience]|lower }}{% endif %}</div>{% endif %}
     </div>
+    {% block actions %}{% endblock %}
   </header>
 
   {% if f %}
@@ -98,11 +99,11 @@
   {% block content %}{% endblock %}
 </main>
 
-<script src="{{ url_for('static', path='loading.js') }}"></script>
+<script src="{{ url_for('static', path='loading.js') }}?v={{ static_version }}"></script>
 {% if charts %}
 <script id="chart-data" type="application/json">{{ charts|tojson }}</script>
-<script src="{{ url_for('static', path='vendor/echarts.min.js') }}"></script>
-<script src="{{ url_for('static', path='dashboard.js') }}"></script>
+<script src="{{ url_for('static', path='vendor/echarts.min.js') }}?v={{ static_version }}"></script>
+<script src="{{ url_for('static', path='dashboard.js') }}?v={{ static_version }}"></script>
 {% endif %}
 </body>
 </html>
