@@ -138,7 +138,8 @@ def _serp(engine: str, n: int):
 METRICS: dict[str, Metric] = {
     "visits": Metric("Визиты на сайт (без роботов)", "визитов", "up", _metrika("visits"),
                      "Метрика, «только люди». С августа 2026 Метрика не отделяла роботов — база III–IV кв. 2026 завышена."),
-    "leads": Metric("Заявки с сайта", "заявок", "up", _metrika("leads"), "Визиты с целью-заявкой, Метрика."),
+    "leads": Metric("Визиты с заявкой (Метрика)", "визитов", "up", _metrika("leads"),
+                    "Визиты с целью-заявкой, Метрика. Не лиды Битрикс24: те — в разделе «Продажи»."),
     "conversion": Metric("Конверсия сайта в заявку", "%", "up", _conversion),
     "organic": Metric("Визиты из поиска", "визитов", "up", _metrika("visits", "source", "organic")),
     "search_clicks": Metric("Клики из поиска Яндекса", "кликов", "up", _search_clicks, "Вебмастер."),

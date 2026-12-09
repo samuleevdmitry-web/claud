@@ -12,7 +12,7 @@
 | Отказы, % | `ym:s:bounceRate`: визиты с одним просмотром короче 15 секунд | `metrika_traffic.bounce_rate` |
 | Глубина просмотра | `ym:s:pageDepth`, страниц за визит | `metrika_traffic.page_depth` |
 | Время на сайте | `ym:s:avgVisitDurationSeconds`, секунд | `metrika_traffic.avg_duration_sec` |
-| Заявки с сайта | визиты, где сработала хоть одна цель из `METRIKA_LEAD_GOALS` (визит с двумя целями — одна заявка); отдельный запрос к Метрике с фильтром `EXISTS(ym:s:goal==…)` в каждом отчёте | `metrika_traffic.lead_visits` → `metrika_kpi.leads` |
+| Визиты с заявкой (в отчётах Метрики — «заявки») | визиты, где сработала хоть одна цель из `METRIKA_LEAD_GOALS` (визит с двумя целями — одна заявка); отдельный запрос к Метрике с фильтром `EXISTS(ym:s:goal==…)` в каждом отчёте | `metrika_traffic.lead_visits` → `metrika_kpi.leads` |
 | Конверсия, % | заявки / визиты × 100 | `metrika_kpi.conversion_pct` |
 
 Правила:

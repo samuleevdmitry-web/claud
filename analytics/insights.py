@@ -159,7 +159,7 @@ def traffic_summary(m: dict, robots_share: float | None, robots_share_prev: floa
     leads = _pct_change(m.get("leads"), m.get("leads_prev"))
     if leads is not None and abs(leads) >= CHANGE and (m.get("leads_prev") or 0) >= 10:
         kind = "plus" if leads > 0 else "minus"
-        out.append(Finding(kind, f"Заявки с сайта: {fmt_int(m['leads'])}, {_signed(leads)} к {prev_label}."))
+        out.append(Finding(kind, f"Визиты с заявкой (Метрика): {fmt_int(m['leads'])}, {_signed(leads)} к {prev_label}."))
     if visits is not None and leads is not None and visits > CHANGE and leads < 0:
         out.append(Finding("question", "Трафик вырос, а заявок стало меньше. Новый трафик нецелевой "
                                        "или что-то мешает оставить заявку? Сравните каналы и страницы входа."))

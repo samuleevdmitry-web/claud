@@ -10,8 +10,10 @@
 """
 from __future__ import annotations
 
+import dataclasses
 import io
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -34,24 +36,40 @@ from analytics.format import MONTHS, MONTHS_FROM, MONTHS_SHORT, NBSP, fmt_dec, f
 
 # ----- данные -----
 
-# основные показатели: ключ strategy.METRICS и короткое название для слайда
-KEY_METRICS = [
-    ("visits", "Визиты на сайт"),
-    ("leads", "Заявки с сайта"),
-    ("conversion", "Конверсия в заявку"),
-    ("organic", "Визиты из поиска"),
-    ("search_clicks", "Клики из поиска Яндекса"),
-    ("brand_demand", "Брендовый спрос"),
-    ("orders", "Заказы 1С"),
-    ("revenue", "Выручка по заказам 1С"),
-    ("clients", "Клиенты с заказом"),
-    ("email_visits", "Визиты из рассылок"),
-    ("email_open", "Открываемость писем"),
-    ("maps_actions", "Действия на Картах"),
-    ("smm_followers", "Подписчики в соцсетях"),
-    ("smm_views", "Просмотры в соцсетях"),
-    ("smm_visits", "Переходы из соцсетей"),
+# Основные показатели: ключ, название, источник и где эту же цифру видно в дашборде (слайд «Откуда цифры»).
+# Ключи strategy.METRICS считаются его формулами; crm_* и email_open — теми же расчётами, что разделы
+# «Продажи» и «E-mail», чтобы цифры в презентации совпадали с дашбордом.
+@dataclass(frozen=True)
+class Spec:
+    key: str
+    title: str
+    source: str
+    where: str
+
+
+SPECS = [
+    Spec("visits", "Визиты на сайт", "Метрика", "«Отчёт за месяц» → «Визиты»"),
+    Spec("crm_forms", "Заявки с сайта", "Битрикс24", "«Продажи» → «Лиды в Битрикс24»: с сайта"),
+    Spec("crm_calls", "Звонки", "Битрикс24", "«Продажи» → «Лиды в Битрикс24»: звонков"),
+    Spec("leads", "Визиты с заявкой", "Метрика", "«Отчёт за месяц» → «Визиты с заявкой»; цели — «Заявки и цели»"),
+    Spec("conversion", "Конверсия визита в заявку", "Метрика", "«Отчёт за месяц» → «Конверсия в заявку»"),
+    Spec("organic", "Визиты из поиска", "Метрика", "«Трафик» → «Источники»: поисковые системы"),
+    Spec("search_clicks", "Клики из поиска Яндекса", "Вебмастер", "«Поиск Яндекса» → «Клики»"),
+    Spec("brand_demand", "Брендовый спрос", "Вордстат", "«Спрос»"),
+    Spec("orders", "Заказы", "1С", "«Загрузка файлов» → чек-лист месяца: заказы 1С"),
+    Spec("revenue", "Выручка по заказам", "1С", "«Загрузка файлов» → чек-лист месяца: сумма"),
+    Spec("clients", "Клиенты с заказом", "1С", "заказы 1С месяца; в «Стратегии» «Активные клиенты» — то же за квартал"),
+    Spec("email_visits", "Визиты из рассылок", "Метрика", "«E-mail» → «Визиты с рассылок»"),
+    Spec("email_open", "Открываемость писем", "UniSender", "«E-mail» → «Открываемость»"),
+    Spec("maps_actions", "Действия на Картах", "Яндекс Бизнес", "«Карты»"),
+    Spec("smm_followers", "Подписчики в соцсетях", "соцсети", "«SMM» → подписчики"),
+    Spec("smm_views", "Просмотры публикаций", "соцсети", "«SMM» → публикации месяца"),
+    Spec("smm_visits", "Переходы из соцсетей", "Метрика", "«SMM» → «Переходы на сайт»"),
 ]
+# у этих показателей месяц сравнивается, только если данные есть почти за все его дни — как на графиках дашборда
+COVERAGE = {"visits": "metrika", "leads": "metrika", "conversion": "metrika", "organic": "metrika",
+            "email_visits": "metrika", "smm_visits": "metrika", "search_clicks": "webmaster"}
+FULL_MONTH = 0.9
 TREND_MONTHS = 13  # графики по месяцам: выбранный месяц и год до него
 MONTHS_TO = ["январю", "февралю", "марту", "апрелю", "маю", "июню",
              "июлю", "августу", "сентябрю", "октябрю", "ноябрю", "декабрю"]
@@ -66,6 +84,13 @@ class Kpi:
     cur: float | None
     prev: float | None
     yoy: float | None
+    source: str = ""
+    where: str = ""
+    partial: str = ""  # данные за месяц неполные: «Вебмастер: по 25.11» — тогда ни ростом, ни падением не считается
+
+    @property
+    def label(self) -> str:
+        return f"{self.title} · {self.source}" if self.source else self.title
 
     def change(self, base: float | None) -> float | None:
         """Изменение к базе: для долей — в процентных пунктах, для остального — в процентах."""
@@ -76,9 +101,10 @@ class Kpi:
         return (self.cur - base) / base * 100 if base else None
 
     def better(self, base: float | None) -> bool | None:
-        """True — изменение в хорошую сторону, False — в плохую, None — не изменилось или не с чем сравнить."""
+        """True — изменение в хорошую сторону, False — в плохую, None — не изменилось, не с чем сравнить
+        или месяц неполный."""
         c = self.change(base)
-        if c is None or round(c, 1) == 0:
+        if self.partial or c is None or round(c, 1) == 0:
             return None
         return (c > 0) == (self.direction == "up")
 
@@ -121,15 +147,86 @@ def _value(conn: psycopg.Connection, ctx: dict, key: str, d1: date, d2: date) ->
     return float(v) if v is not None else None
 
 
-def _trend(conn: psycopg.Connection, ctx: dict, key: str, month: date, until: date) -> list[tuple[date, float | None]]:
-    """Показатель по месяцам до выбранного включительно; месяцы до первых данных не показываются."""
+def _trend(conn: psycopg.Connection, ctx: dict, key: str, month: date, until: date,
+           full: Callable[[date], bool]) -> list[tuple[date, float | None]]:
+    """Показатель по месяцам до выбранного включительно; месяцы до первых данных не показываются, месяц с провалом
+    в данных — пустое место на оси (как на графиках дашборда). Выбранный месяц показывается всегда."""
     out = []
     for i in range(TREND_MONTHS - 1, -1, -1):
         m = shift(month, -i)
-        out.append((m, _value(conn, ctx, key, m, min(month_end(m), until))))
+        out.append((m, _value(conn, ctx, key, m, min(month_end(m), until)) if i == 0 or full(m) else None))
     while out and out[0][1] is None:
         out.pop(0)
     return out
+
+
+def _coverage(conn: psycopg.Connection, f, ctx: dict, until: date) -> dict[str, Callable[[date], str]]:
+    """Для источников с дневными данными: функция «месяц → пусто, если данных хватает, иначе пояснение»."""
+    metrika = {r[0]: r[1] for r in conn.execute(
+        "SELECT month, days_with_data FROM metrika_month_coverage WHERE counter_id = %s AND audience = %s",
+        (f.counter_id, f.audience)).fetchall()}
+    webmaster = {r[0]: (r[1], r[2]) for r in conn.execute(
+        "SELECT date_trunc('month', date)::date, count(*), max(date) FROM webmaster_search_daily WHERE host_id = %s "
+        "GROUP BY 1", (ctx.get("host_id") or "",)).fetchall()}
+
+    def days(m: date) -> int:
+        return (min(month_end(m), until) - m).days + 1
+
+    def metrika_gap(m: date) -> str:
+        # нет дневных строк вовсе — дневная история не загружалась, это не провал счётчика
+        n = metrika.get(m, 0)
+        return f"Метрика: данные за {n} из {days(m)} дн." if 0 < n < days(m) * FULL_MONTH else ""
+
+    def webmaster_gap(m: date) -> str:
+        n, last = webmaster.get(m, (0, None))
+        return f"Вебмастер: данные по {last:%d.%m}" if last and n < days(m) * FULL_MONTH else ""
+    return {"metrika": metrika_gap, "webmaster": webmaster_gap}
+
+
+def _kpis(conn: psycopg.Connection, settings: Settings, f, ctx: dict, until: date,
+          gaps: dict[str, Callable[[date], str]]) -> list[Kpi]:
+    months = (f.month, f.prev, f.year_ago)
+    ends = (until, month_end(f.prev), month_end(f.year_ago))
+
+    def crm(key: str) -> list[float | None]:
+        out = []
+        for m in months:
+            st = pages.crm_stats(conn, m)
+            out.append(float(st[key]) if st and st.get(key) is not None else None)
+        return out
+
+    def email_open() -> list[float | None]:
+        d = pages.email_data(conn, settings, f)
+        prev = d.get("prev") or {}
+        old = pages.email_data(conn, settings, dataclasses.replace(f, month=f.year_ago), light=True)["stats"]
+        return [d["stats"].get("open_rate") if d["stats"].get("campaigns") else None,
+                prev.get("open_rate") if prev.get("campaigns") else None,
+                old.get("open_rate") if old.get("campaigns") else None]
+
+    kpis = []
+    for spec in SPECS:
+        if spec.key in ("crm_forms", "crm_calls") and not _primary(settings, f):
+            continue
+        if spec.key == "crm_forms":
+            values, unit, direction = safe("Битрикс24: лиды с сайта", lambda: crm("forms"), [None] * 3), "", "up"
+        elif spec.key == "crm_calls":
+            values, unit, direction = safe("Битрикс24: звонки", lambda: crm("calls"), [None] * 3), "", "up"
+        elif spec.key == "email_open":
+            values, unit, direction = safe("E-mail: открываемость", email_open, [None] * 3), "%", "up"
+        else:
+            m = strategy.METRICS[spec.key]
+            values = [_value(conn, ctx, spec.key, d1, d2) for d1, d2 in zip(months, ends, strict=True)]
+            unit, direction = ("%" if m.unit == "%" else "₽" if m.unit == "₽" else ""), m.direction
+        cur, prev, yoy = (None if v is None else float(v) for v in values)
+        if spec.key.startswith("smm_"):  # соцсети собираются с ноября 2026: ноль до начала сбора — «нет данных»
+            prev, yoy = (None if not v else v for v in (prev, yoy))
+        if cur is None:
+            continue
+        gap = gaps[COVERAGE[spec.key]] if spec.key in COVERAGE else (lambda _m: "")
+        kpis.append(Kpi(spec.key, spec.title, unit, direction, cur,
+                        None if gap(f.prev) else prev, None if gap(f.year_ago) else yoy,
+                        spec.source, spec.where, gap(f.month)))
+    return kpis
 
 
 def deck_data(conn: psycopg.Connection, settings: Settings, f) -> DeckData:
@@ -138,18 +235,11 @@ def deck_data(conn: psycopg.Connection, settings: Settings, f) -> DeckData:
     ctx = pages.metric_context(conn, settings, f, f.audience)
     until = min(month_end(f.month), f.today)
     partial = until if until < month_end(f.month) else None
-
-    kpis = []
-    for key, title in KEY_METRICS:
-        spec = strategy.METRICS[key]
-        cur = _value(conn, ctx, key, f.month, until)
-        if cur is None:
-            continue
-        kpis.append(Kpi(key, title, "%" if spec.unit == "%" else "₽" if spec.unit == "₽" else "", spec.direction, cur,
-                        _value(conn, ctx, key, f.prev, month_end(f.prev)),
-                        _value(conn, ctx, key, f.year_ago, month_end(f.year_ago))))
+    gaps = _coverage(conn, f, ctx, until)
+    kpis = _kpis(conn, settings, f, ctx, until, gaps)
     present = {k.key for k in kpis}
-    trends = {key: _trend(conn, ctx, key, f.month, until)
+    trends = {key: _trend(conn, ctx, key, f.month, until,
+                          lambda m, key=key: not (key in COVERAGE and gaps[COVERAGE[key]](m)))
               for key in ("visits", "leads", "search_clicks", "organic", "orders", "revenue", "maps_actions", "email_visits")
               if key in present}
 
@@ -177,13 +267,20 @@ def deck_data(conn: psycopg.Connection, settings: Settings, f) -> DeckData:
         site=f.site.get("site") or str(f.counter_id), month=f.month, prev=f.prev, year_ago=f.year_ago,
         partial_until=partial, generated=datetime.now(ZoneInfo("Europe/Moscow")), kpis=kpis, trends=trends,
         sources=[s for s in sources if s["cur"] or s["prev"]],
-        sales=safe("Продажи", lambda: _sales(conn, f)),
+        sales=safe("Продажи", lambda: _sales(conn, settings, f)),
         email=safe("E-mail", lambda: _email(conn, settings, f)),
         social=safe("Соцсети", lambda: _social(conn, f, until)),
         pluses=pluses, notes=notes)
 
 
-def _sales(conn: psycopg.Connection, f) -> dict | None:
+def _primary(settings: Settings, f) -> bool:
+    """Выгрузки Битрикс24 и 1С относятся к основному сайту — как на странице «Продажи»."""
+    return not settings.metrika_counters or f.counter_id == settings.metrika_counters[0]
+
+
+def _sales(conn: psycopg.Connection, settings: Settings, f) -> dict | None:
+    if not _primary(settings, f):
+        return None
     s = pages.crm_stats(conn, f.month)
     if not s or not s.get("leads_total"):
         return None
@@ -192,7 +289,8 @@ def _sales(conn: psycopg.Connection, f) -> dict | None:
     def num(d: dict, key: str) -> float | None:
         return float(d[key]) if d.get(key) is not None else None
 
-    steps = [("Лиды в Битрикс24", "leads_total"), ("Целевые лиды", "target_total"),
+    # как на странице «Продажи»: лиды Битрикс24 с сайта (формы и почта) и звонки — отдельными строками
+    steps = [("Заявки с сайта", "forms"), ("Звонки", "calls"), ("Целевые лиды (всего)", "target_total"),
              ("Новые клиенты с заказом", "clients_total"), ("Заказы новых клиентов", "orders_total")]
     return {
         "steps": [(name, num(s, key) or 0.0, num(prev, key)) for name, key in steps],
@@ -493,11 +591,13 @@ class Deck:
         va.major_gridlines.format.line.color.rgb = LINE
         va.major_gridlines.format.line.width = Pt(0.75)
 
-    def table(self, slide, x, y, w, rows: list[list[str]], widths: list[float], colors: list[RGBColor | None]):
-        """Таблица без стиля Office: шапка — тёмная, строки — через одну с подложкой; colors — цвет последнего столбца."""
-        row_h = Inches(0.42)
-        shape = slide.shapes.add_table(len(rows), len(widths), x, y, w, row_h * len(rows))
-        shape.name = "Таблица сравнения"
+    def table(self, slide, x, y, w, rows: list[list[str]], widths: list[float], colors: list[RGBColor | None],
+              row_h: float = 0.42, size: int = 13, right: tuple[int, ...] | None = None, name: str = "Таблица сравнения"):
+        """Таблица без стиля Office: шапка — тёмная, строки — через одну с подложкой; colors — цвет последнего столбца,
+        right — столбцы с выравниванием вправо (по умолчанию все, кроме первого)."""
+        right = tuple(range(1, len(widths))) if right is None else right
+        shape = slide.shapes.add_table(len(rows), len(widths), x, y, w, Inches(row_h * len(rows)))
+        shape.name = name
         tbl = shape.table
         tbl.first_row = tbl.horz_banding = False
         style = tbl._tbl.tblPr.find(qn("a:tableStyleId"))
@@ -506,7 +606,7 @@ class Deck:
         for i, inches in enumerate(widths):
             tbl.columns[i].width = Inches(inches)
         for r, row in enumerate(rows):
-            tbl.rows[r].height = row_h
+            tbl.rows[r].height = Inches(row_h)
             for c, value in enumerate(row):
                 cell = tbl.cell(r, c)
                 cell.margin_left = cell.margin_right = Inches(0.1)
@@ -517,9 +617,10 @@ class Deck:
                 tf = cell.text_frame
                 tf.word_wrap = True
                 p = tf.paragraphs[0]
-                p.alignment = PP_ALIGN.LEFT if c == 0 else PP_ALIGN.RIGHT
+                p.alignment = PP_ALIGN.RIGHT if c in right else PP_ALIGN.LEFT
                 color = WHITE if r == 0 else (colors[r - 1] or TEXT) if c == len(row) - 1 else TEXT
-                self._runs(p, [(value, {})], 13 if r else 12, color, bold=r == 0 or (c == len(row) - 1 and color == GOOD))
+                self._runs(p, [(value, {})], size if r else size - 1, color,
+                           bold=r == 0 or (c == len(row) - 1 and color == GOOD))
         return shape
 
     def save(self) -> bytes:
@@ -544,6 +645,7 @@ def build_deck(data: DeckData) -> bytes:
     _maps(deck)
     _pluses(deck)
     _year(deck)
+    _sources_of_numbers(deck)
     return deck.save()
 
 
@@ -571,7 +673,7 @@ def _title(deck: Deck) -> None:
     x, w = MARGIN, Inches(3.85)
     for k in wins:
         deck.text(slide, x, Inches(4.15), w - Inches(0.3), Inches(0.8), fmt_value(k.unit, k.cur, k.key), 36, WHITE, bold=True)
-        deck.text(slide, x, Inches(4.95), w - Inches(0.3), Inches(0.4), k.title, 14, SOFT)
+        deck.text(slide, x, Inches(4.95), w - Inches(0.3), Inches(0.4), k.label, 14, SOFT)
         deck.text(slide, x, Inches(5.35), w - Inches(0.3), Inches(0.4),
                   f"{change_text(k.unit, k.change(k.prev))} к {to_month(d.prev)}", 14, RGBColor(0x7F, 0xD8, 0xAE), bold=True)
         x += w
@@ -602,7 +704,7 @@ def _highlights(deck: Deck) -> None:
     for i, k in enumerate(wins):
         x = MARGIN + (i % cols) * (cw + gap)
         y = top + (i // cols) * (ch + gap)
-        deck.stat(slide, x, y, cw, ch, fmt_value(k.unit, k.cur, k.key), k.title,
+        deck.stat(slide, x, y, cw, ch, fmt_value(k.unit, k.cur, k.key), k.label,
                   f"{change_text(k.unit, k.change(k.prev))} к {to_month(d.prev)} · было {fmt_value(k.unit, k.prev, k.key)}",
                   True, value_size=36)
         deck.badge(slide, x + cw - Inches(0.75), y + Inches(0.25), Inches(0.5), "▲", GOOD)
@@ -632,7 +734,7 @@ def _trend_slide(deck: Deck, title: str, kicker: str, charts: list[tuple], notes
             deck.text(slide, x + pad, y, int(cw * 0.5), h,
                       [[(month_name(d.month), {"size": 12, "color": MUTED})],
                        [(fmt_value(k.unit, k.cur, k.key), {"size": 22, "bold": True})]], 22, INK, anchor=MSO_ANCHOR.MIDDLE)
-            text, good = versus(k.unit, k.cur, k.prev, d.prev, k.direction, k.key)
+            text, good = (k.partial, False) if k.partial else versus(k.unit, k.cur, k.prev, d.prev, k.direction, k.key)
             deck.text(slide, x + int(cw * 0.5), y, int(cw * 0.5) - pad, h, text, 15 if good else 13,
                       GOOD if good else MUTED, bold=good, align=PP_ALIGN.RIGHT, anchor=MSO_ANCHOR.MIDDLE)
 
@@ -642,26 +744,32 @@ def _legend(d: DeckData) -> str:
 
 
 def _site(deck: Deck) -> None:
-    _trend_slide(deck, "Сайт: визиты и заявки", f"По месяцам: {_legend(deck.data)}",
-                 [("visits", "Визиты на сайт", "#,##0", 1.0), ("leads", "Заявки с сайта", "#,##0", 1.0)],
-                 "Метрика: визиты и визиты с целью-заявкой (форма, клик по телефону или почте, заказ).")
+    _trend_slide(deck, "Сайт: визиты и визиты с заявкой", f"Яндекс Метрика по месяцам: {_legend(deck.data)}",
+                 [("visits", "Визиты на сайт · Метрика", "#,##0", 1.0),
+                  ("leads", "Визиты с заявкой · Метрика", "#,##0", 1.0)],
+                 "Метрика. «Визиты с заявкой» — визиты, в которых сработала хоть одна цель-заявка из METRIKA_LEAD_GOALS "
+                 "(какие это цели — раздел «Заявки и цели»). Это не лиды Битрикс24: один человек может оставить "
+                 "несколько заявок, часть визитов — спам и повторы. Лиды Битрикс24 — на слайде «Продажи».")
 
 
 def _search(deck: Deck) -> None:
     _trend_slide(deck, "Поиск: клики и визиты", f"Яндекс Вебмастер и Метрика по месяцам: {_legend(deck.data)}",
-                 [("search_clicks", "Клики из поиска Яндекса", "#,##0", 1.0), ("organic", "Визиты из поиска", "#,##0", 1.0)],
-                 "Клики — Яндекс Вебмастер; визиты — Метрика, источник «Переходы из поисковых систем».")
+                 [("search_clicks", "Клики из поиска Яндекса · Вебмастер", "#,##0", 1.0),
+                  ("organic", "Визиты из поиска · Метрика", "#,##0", 1.0)],
+                 "Клики — Яндекс Вебмастер; визиты — Метрика, источник «Переходы из поисковых систем». Месяцы, за которые "
+                 "данных меньше 90% дней, на графике пустые и с прошлым месяцем не сравниваются.")
 
 
 def _orders(deck: Deck) -> None:
     _trend_slide(deck, "Заказы 1С", f"Все заказы без отменённых по выгрузкам 1С: {_legend(deck.data)}",
-                 [("orders", "Заказы, шт.", "#,##0", 1.0), ("revenue", "Выручка, млн ₽", "#,##0.0", 1_000_000.0)],
-                 "Выгрузки заказов 1С из папки imports, без отменённых. Месяцы до первой выгрузки на графике не показаны.")
+                 [("orders", "Заказы, шт. · 1С", "#,##0", 1.0), ("revenue", "Выручка, млн ₽ · 1С", "#,##0.0", 1_000_000.0)],
+                 "Выгрузки заказов 1С из папки imports, без отменённых, по дате заказа. Все клиенты, не только новые. "
+                 "Месяцы до первой выгрузки на графике не показаны.")
 
 
 def _maps(deck: Deck) -> None:
     _trend_slide(deck, "Яндекс Карты", f"Звонки, маршруты и переходы с карточек организации: {_legend(deck.data)}",
-                 [("maps_actions", "Действия на Картах", "#,##0", 1.0)],
+                 [("maps_actions", "Действия на Картах · Яндекс Бизнес", "#,##0", 1.0)],
                  "Счётчики карточек Яндекс Бизнеса: звонки, маршруты, переходы на сайт и в мессенджеры.")
 
 
@@ -669,7 +777,7 @@ def _sources(deck: Deck) -> None:
     d = deck.data
     if not d.sources:
         return
-    slide = deck.slide("Откуда пришли посетители", f"Визиты по источникам: {_vs_prev(d).lower()}",
+    slide = deck.slide("Откуда пришли посетители", f"Визиты по источникам, Метрика: {_vs_prev(d).lower()}",
                        "Метрика, отчёт «Источники трафика». Шесть крупнейших источников месяца.")
     names = [s["name"] for s in d.sources]
     deck.bars(slide, MARGIN, Inches(1.7), Inches(8.2), Inches(5.1), names,
@@ -697,19 +805,22 @@ def _sales_slide(deck: Deck) -> None:
     if not s:
         return
     has_prev = any(p is not None for _, _, p in s["steps"])
-    slide = deck.slide("Продажи: новые клиенты", f"Воронка «лиды Битрикс24 → заказы 1С»: {_vs_prev(d).lower()}",
-                       "Только новые клиенты: у действующих заказы были и до обращения. Заказ, пришедший и с сайта, и "
+    slide = deck.slide("Продажи: заявки, звонки и новые клиенты",
+                       f"Лиды Битрикс24 и заказы 1С — как в разделе «Продажи»: {_vs_prev(d).lower()}",
+                       "Цифры — из раздела «Продажи»: заявки с сайта (формы и почта) и звонки — лиды Битрикс24 за месяц; "
+                       "новые клиенты — те, у кого до обращения не было заказов в 1С. Заказ, пришедший и с сайта, и "
                        "звонком, считается один раз." + (" Воронка собрана из выгрузок лидов и заказов." if s["raw"] else ""))
     series = []
     if has_prev:
         series.append((month_name(d.prev), [p for _, _, p in s["steps"]], PREV))
     series.append((month_name(d.month), [c for _, c, _ in s["steps"]], CUR))
-    deck.bars(slide, MARGIN, Inches(1.7), Inches(8.2), Inches(5.1), [n for n, _, _ in s["steps"]], series, "Воронка месяца")
+    deck.bars(slide, MARGIN, Inches(1.7), Inches(8.2), Inches(5.1), [n for n, _, _ in s["steps"]], series,
+              "Битрикс24 → заказы 1С")
     x, w = MARGIN + Inches(8.5), W - 2 * MARGIN - Inches(8.5)
-    cards = [("Сумма заказов новых клиентов", s["amount"], s["amount_prev"])]
+    cards = [("Сумма заказов новых клиентов · 1С", s["amount"], s["amount_prev"])]
     if s["orders"]:
         avg_prev = s["amount_prev"] / s["orders_prev"] if s["amount_prev"] and s["orders_prev"] else None
-        cards.append(("Средний заказ нового клиента", s["amount"] / s["orders"], avg_prev))
+        cards.append(("Средний заказ нового клиента · 1С", s["amount"] / s["orders"], avg_prev))
     y = Inches(1.85)
     for label, cur, prev in cards:
         deck.stat(slide, x, y, w, Inches(2.2), money(cur), label, *versus("₽", cur, prev, d.prev))
@@ -816,7 +927,7 @@ def _in_month(d: date) -> str:
 
 def _year(deck: Deck) -> None:
     d = deck.data
-    rows = [k for k in d.kpis if k.change(k.yoy) is not None]
+    rows = [k for k in d.kpis if k.change(k.yoy) is not None and not k.partial]
     last_year = month_name(d.year_ago)
     slide = deck.slide(f"{month_name(d.month)} и {MONTHS[d.year_ago.month - 1]} {d.year_ago.year}",
                        "Основные показатели к тому же месяцу прошлого года",
@@ -834,7 +945,7 @@ def _year(deck: Deck) -> None:
     colors = []
     for k in rows:
         good = k.better(k.yoy)
-        table.append([k.title, fmt_value(k.unit, k.yoy, k.key), fmt_value(k.unit, k.cur, k.key),
+        table.append([k.label, fmt_value(k.unit, k.yoy, k.key), fmt_value(k.unit, k.cur, k.key),
                       change_text(k.unit, k.change(k.yoy)) or "—"])
         colors.append(GOOD if good else FLAT)
     deck.table(slide, MARGIN, Inches(1.75), Inches(7.4), table, [2.9, 1.5, 1.5, 1.5], colors)
@@ -851,9 +962,26 @@ def _year(deck: Deck) -> None:
     pct = [k for k in rows if k.unit != "%" and k.change(k.yoy) is not None][:8]
     if pct:
         deck.bars(slide, MARGIN + Inches(7.75), Inches(1.65), W - 2 * MARGIN - Inches(7.75), Inches(5.15),
-                  [k.title for k in pct], [("Изменение, %", [round(k.change(k.yoy), 1) for k in pct], PREV)],
+                  [k.label for k in pct], [("Изменение, %", [round(k.change(k.yoy), 1) for k in pct], PREV)],
                   f"Изменение к {to_month(d.year_ago)} {d.year_ago.year}, %", '+#,##0.0"%";-#,##0.0"%";0"%"',
                   point_colors=[GOOD if k.better(k.yoy) else YOY for k in pct])
+
+
+def _sources_of_numbers(deck: Deck) -> None:
+    """Справка в конце: каждая цифра презентации — источник и где та же цифра в дашборде, чтобы её проверить."""
+    d = deck.data
+    if not d.kpis:
+        return
+    slide = deck.slide("Откуда цифры", f"Справка: источник каждого показателя и где он же в дашборде за "
+                                       f"{MONTHS[d.month.month - 1]} {d.month.year}",
+                       "Чтобы сверить цифру, откройте указанный раздел дашборда за тот же месяц. Заявки с сайта и звонки — "
+                       "лиды Битрикс24; «Визиты с заявкой» — Метрика (визиты с целью-заявкой), это другая цифра.")
+    rows = [["Показатель", "Источник", month_name(d.month), month_name(d.prev), "Где в дашборде"]]
+    for k in d.kpis[:17]:
+        where = k.where + (f" · {k.partial}" if k.partial else "")
+        rows.append([k.title, k.source, fmt_value(k.unit, k.cur, k.key), fmt_value(k.unit, k.prev, k.key), where])
+    deck.table(slide, MARGIN, Inches(1.65), W - 2 * MARGIN, rows, [2.75, 1.35, 1.25, 1.25, 5.53], [None] * len(d.kpis),
+               row_h=0.29, size=11, right=(2, 3), name="Источники цифр")
 
 
 def deck_filename(data: DeckData) -> str:

@@ -231,7 +231,7 @@ CONTACT_KINDS = {"phone": "клики по телефону", "email": "клик
 def _lead_tiles(f: Filters, m: dict, yoy_partial: bool) -> list[Tile]:
     """Заявки — визиты с хоть одной целью-заявкой; контакты — клики по контактам, которые заявками не считаются."""
     tiles = [
-        Tile("Заявки с сайта", fmt_int(m.get("leads")), delta(m.get("leads"), m.get("leads_prev"), "pct"),
+        Tile("Визиты с заявкой", fmt_int(m.get("leads")), delta(m.get("leads"), m.get("leads_prev"), "pct"),
              _note(f, m.get("leads_prev"), m.get("leads_yoy"), yoy_partial=yoy_partial)),
         Tile("Конверсия в заявку", fmt_pct(m.get("conversion_pct"), 2),
              delta(m.get("conversion_pct"), m.get("conversion_pct_prev"), "pp"),

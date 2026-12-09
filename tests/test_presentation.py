@@ -64,7 +64,7 @@ def deck_data(**kw) -> DeckData:
         site="example.ru", month=NOV, prev=OCT, year_ago=NOV_25, partial_until=None,
         generated=datetime(2026, 12, 9, 10, 0, tzinfo=UTC),
         kpis=[Kpi("visits", "Визиты на сайт", "", "up", 13000, 11000, 9000),
-              Kpi("leads", "Заявки с сайта", "", "up", 300, 320, 200),
+              Kpi("leads", "Визиты с заявкой", "", "up", 300, 320, 200, "Метрика", "«Трафик» → «Визиты с заявкой»"),
               Kpi("conversion", "Конверсия в заявку", "%", "up", 2.3, 2.9, 2.5),
               Kpi("revenue", "Выручка по заказам 1С", "₽", "up", 46_700_000, 37_900_000, None)],
         trends={"visits": [(date(2026, m, 1), 9000 + m * 300) for m in range(1, 12)],
@@ -82,7 +82,8 @@ def test_deck_slides_charts_and_year_comparison():
     t = titles(body)
     assert t[0] == "Ноябрь 2026"
     assert "Что выросло в ноябре" in t and "Плюсы месяца" in t
-    assert t[-1] == "Ноябрь 2026 и ноябрь 2025"  # отдельный слайд: тот же месяц прошлого года
+    assert t[-2] == "Ноябрь 2026 и ноябрь 2025"  # отдельный слайд: тот же месяц прошлого года
+    assert t[-1] == "Откуда цифры"  # справка: источник каждой цифры и где она в дашборде
     assert charts(body) >= 4  # визиты и заявки по месяцам, источники, изменение к прошлому году
     text = all_text(body)
     assert "Открываемость +3 п.п." in text
@@ -97,7 +98,7 @@ def test_deck_without_last_year_still_has_the_year_slide():
     kpis = [Kpi("visits", "Визиты на сайт", "", "up", 13000, 11000, None)]
     body = build_deck(deck_data(kpis=kpis, pluses=[], sources=[], trends={}))
     t = titles(body)
-    assert t[-1] == "Ноябрь 2026 и ноябрь 2025" and "Плюсы месяца" not in t
+    assert t[-2] == "Ноябрь 2026 и ноябрь 2025" and "Плюсы месяца" not in t
     assert "За ноябрь 2025 в дашборде нет данных" in all_text(body)
 
 
@@ -116,8 +117,8 @@ def client(monkeypatch):
     return TestClient(app)
 
 
-@needs_db
-def test_report_button_downloads_deck_with_pluses_only(client, monkeypatch):
+def seed_metrika() -> None:
+    """13 месяцев Метрики: визиты ноября 2026 — 2000 (год назад — 1000), визитов с заявкой — 47."""
     organic = dim("Переходы из поисковых систем", "organic")
     months = [date(2025 + (10 + i) // 12, (10 + i) % 12 + 1, 1) for i in range(13)]  # ноя 2025 … ноя 2026
     data = {("month", "total"): [], ("month", "source"): []}
@@ -131,6 +132,10 @@ def test_report_button_downloads_deck_with_pluses_only(client, monkeypatch):
         sync_metrika(conn, FakeMetrikaClient(goals, data), 42, frozenset({1}), "lastsign", since=months[0],
                      until=date(2026, 11, 30), today=date(2026, 12, 9), log=lambda _: None)
 
+
+@needs_db
+def test_report_button_downloads_deck_with_pluses_only(client, monkeypatch):
+    seed_metrika()
     page = client.get("/report", params={"month": "2026-11"}).text
     assert "Преза для совещания" in page and "/report/deck?site=42&amp;month=2026-11" in page
 
@@ -151,7 +156,7 @@ def test_report_button_downloads_deck_with_pluses_only(client, monkeypatch):
     assert r.headers["content-type"].startswith("application/vnd.openxmlformats-officedocument.presentationml")
     assert "filename*=UTF-8''" in r.headers["content-disposition"] and "itogi-2026-11.pptx" in r.headers["content-disposition"]
     t = titles(r.content)
-    assert t[0] == "Ноябрь 2026" and "Сайт: визиты и заявки" in t and "Откуда пришли посетители" in t
+    assert t[0] == "Ноябрь 2026" and "Сайт: визиты и визиты с заявкой" in t and "Откуда пришли посетители" in t
     assert "Ноябрь 2026 и ноябрь 2025" in t
     text = all_text(r.content)
     assert "Минус для проверки" not in text and "Вопрос для проверки" not in text
@@ -168,3 +173,65 @@ def test_deck_on_empty_database(client):
 
 def test_filename_is_russian():
     assert presentation.deck_filename(deck_data()) == "Итоги ноября 2026 — example.ru.pptx"
+
+
+def table_rows(body: bytes, name: str) -> list[list[str]]:
+    deck = Presentation(io.BytesIO(body))
+    for s in deck.slides:
+        for sh in s.shapes:
+            if sh.has_table and sh.name == name:
+                return [[c.text_frame.text for c in row.cells] for row in sh.table.rows]
+    return []
+
+
+def test_partial_month_is_neither_growth_nor_in_year_comparison():
+    """Вебмастер отдал ноябрь не целиком: рост «к октябрю» по неполному месяцу — не плюс и не в сравнении с годом."""
+    clicks = Kpi("search_clicks", "Клики из поиска Яндекса", "", "up", 5000, 1000, 1000, "Вебмастер",
+                 "«Поиск» → «Клики»", partial="Вебмастер: данные по 25.11")
+    assert clicks.better(clicks.prev) is None
+    body = build_deck(deck_data(kpis=deck_data().kpis + [clicks]))
+    text = all_text(body)
+    assert "▲\xa0400,0%" not in text  # ни на карточках, ни в сравнении с годом
+    assert "2 из 3" in text  # в сравнении с прошлым годом — те же три показателя
+    rows = table_rows(body, "Источники цифр")
+    assert ["Клики из поиска Яндекса", "Вебмастер", "5\xa0000", "1\xa0000",
+            "«Поиск» → «Клики» · Вебмастер: данные по 25.11"] in rows
+
+
+@needs_db
+def test_deck_numbers_match_the_dashboard(client, tmp_path, monkeypatch):
+    """«Заявки с сайта» в презентации — лиды Битрикс24 с сайта, как на «Продажах»; визиты с заявкой из Метрики —
+    отдельной строкой и той же цифрой, что в отчёте. Это две разные цифры, и названы они по-разному."""
+    from analytics import crm_raw
+    from analytics.dashboard import pages
+    from analytics.sync import import_crm_folder
+    from tests.test_crm import sheet_file
+
+    seed_metrika()
+    monkeypatch.setattr(crm_raw, "MIN_MONTH_ORDERS", 1)
+    head = ["ID", "Стадия", "Название лида", "Дата создания", "Источник", "Рабочий телефон"]
+    sheet_file(tmp_path / "orders.xlsx", [["Дата", "Клиент", "Номер", "Сумма", "Текущее состояние", "Телефон"],
+                                          ["05.11.2026", "ООО Новый", "N-1", 5000, "Закрыт", "+7 900 111-11-11"]])
+    sheet_file(tmp_path / "leads.xlsx", [head] + [
+        [100 + i, "Заявки с сайта", "Заявка", datetime(2026, 11, 4 + i), "Веб-сайт", f"+7 900 111-11-1{i}"]
+        for i in range(3)] + [[201, "Не обработан", "Входящий звонок", datetime(2026, 11, 6), "Звонок",
+                               "+7 900 555-55-55"]], title="Лиды")
+    with db.connect(TEST_DATABASE_URL) as conn:
+        import_crm_folder(conn, tmp_path, log=lambda _: None)
+        stats = pages.crm_stats(conn, NOV)
+    assert stats["forms"] == 3 and stats["calls"] == 1
+
+    r = client.get("/report/deck", params={"site": 42, "month": "2026-11"})
+    assert r.status_code == 200, r.text
+    rows = {row[0]: row for row in table_rows(r.content, "Источники цифр")}
+    assert rows["Заявки с сайта"][1:3] == ["Битрикс24", "3"]
+    assert rows["Звонки"][1:3] == ["Битрикс24", "1"]
+    assert rows["Визиты с заявкой"][1:3] == ["Метрика", "47"]
+    assert rows["Визиты на сайт"][1:4] == ["Метрика", "2\xa0000", "1\xa0550"]
+
+    # те же цифры — в дашборде: визиты с заявкой в отчёте, лиды с сайта — на «Продажах»
+    report = client.get("/report", params={"site": 42, "month": "2026-11"}).text
+    assert "Визиты с заявкой" in report and ">47<" in report.replace(" ", "")
+    assert "с сайта 3, звонков 1" in client.get("/sales", params={"month": "2026-11"}).text
+    t = titles(r.content)
+    assert "Продажи: заявки, звонки и новые клиенты" in t
