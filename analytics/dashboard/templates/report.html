@@ -2,6 +2,8 @@
 {% block title %}Отчёт за {{ f.month|month|lower }}{% endblock %}
 {% block content %}
 <div class="report-actions">
+  <a class="deck-button" href="/report/deck{{ f.query() }}" download data-busy="Собираю презентацию…"
+     title="Файл PowerPoint: плюсы месяца, графики, сравнение с прошлым месяцем и с тем же месяцем прошлого года">Преза для совещания</a>
   <button type="button" class="link-button" onclick="window.print()">Печать или PDF</button>
 </div>
 {% include "report_body.html" %}

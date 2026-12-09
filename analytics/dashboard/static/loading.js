@@ -45,6 +45,14 @@
   document.addEventListener("click", (e) => {
     const a = e.target.closest("a[href]");
     if (!a || e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    if (a.dataset.busy) {  // файл собирается на сервере несколько секунд: показать это на кнопке, страница остаётся
+      if (a.classList.contains("is-busy")) { e.preventDefault(); return; }
+      a.dataset.label = a.textContent;
+      a.textContent = a.dataset.busy;
+      a.classList.add("is-busy");
+      setTimeout(reset, 12000);
+      return;
+    }
     if (a.target || a.hasAttribute("download")) return;
     const url = new URL(a.href, location.href);
     if (url.origin !== location.origin || url.pathname.endsWith(".csv")) return;

@@ -1224,6 +1224,18 @@ def _lines(text: str | None) -> list[str]:
     return [x.strip() for x in (text or "").splitlines() if x.strip()]
 
 
+def metric_context(conn: psycopg.Connection, settings: Settings, f: Filters, audience: str = "humans") -> dict:
+    """Что нужно показателям strategy.METRICS: счётчик сайта, хост Вебмастера, проект позиций, регион Вордстата, Карты."""
+    host = q.host_for_site(conn, f.counter_id)
+    try:
+        region = load_keywords(settings.wordstat_keywords_path).regions.get(f.site.get("site") or "")
+    except (FileNotFoundError, tomllib.TOMLDecodeError):
+        region = None
+    return {"counter_id": f.counter_id, "audience": audience, "host_id": host,
+            "project": seo.project_of(host) if host else None, "region_id": region.id if region else None,
+            "maps": settings.metrika_maps_counters}
+
+
 def strategy_page(conn: psycopg.Connection, settings: Settings, f: Filters, params: dict | None = None) -> dict:
     """Стратегия на год: цели, каналы с числовыми целями по кварталам (факт — из данных), KPI на квартал и год."""
     params = params or {}
@@ -1234,14 +1246,7 @@ def strategy_page(conn: psycopg.Connection, settings: Settings, f: Filters, para
     children: dict[int | None, list[dict]] = defaultdict(list)
     for it in all_items:
         children[it["parent_id"]].append(it)
-    host = q.host_for_site(conn, f.counter_id)
-    try:
-        region = load_keywords(settings.wordstat_keywords_path).regions.get(f.site.get("site") or "")
-    except (FileNotFoundError, tomllib.TOMLDecodeError):
-        region = None
-    ctx = {"counter_id": f.counter_id, "audience": "humans", "host_id": host,
-           "project": seo.project_of(host) if host else None, "region_id": region.id if region else None,
-           "maps": settings.metrika_maps_counters}
+    ctx = metric_context(conn, settings, f)
     channels = []
     for ch in (i for i in all_items if i["kind"] == "channel"):
         kids = children[ch["item_id"]]

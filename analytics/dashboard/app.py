@@ -9,7 +9,7 @@ from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -19,7 +19,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse,
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from analytics import db, uploads
+from analytics import db, presentation, uploads
 from analytics.config import load_settings
 from analytics.dashboard import guard, pages
 from analytics.format import fmt_change, fmt_dec, fmt_duration, fmt_int, fmt_pct, month_name, month_short, month_with, plural
@@ -305,6 +305,34 @@ def recs(request: Request, site: int | None = None, month: str | None = None, au
 @app.get("/report", response_class=HTMLResponse)
 def report(request: Request, site: int | None = None, month: str | None = None, aud: str | None = None):
     return render(request, "report", pages.report_page, site, month, aud)
+
+
+PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+
+
+@app.get("/report/deck")
+def report_deck(site: int | None = None, month: str | None = None) -> Response:
+    """«Преза для совещания»: итоги месяца файлом PowerPoint — плюсы, графики, сравнение с прошлым месяцем и годом."""
+    settings = load_settings()
+    problems = guard.start()
+    try:
+        with db.connect(settings.database_url, PAGE_TIMEOUT_MS) as conn:
+            f = pages.resolve_filters(conn, settings, site, month, None, date.today())
+            if f is None:
+                return PlainTextResponse("Данных в дашборде пока нет — презентацию не из чего собрать.", status_code=404)
+            with pages.request_memo():
+                data = presentation.deck_data(conn, settings, f)
+        data.notes += [f"Не построился блок «{p.title}»: {p.error}" for p in problems]
+        body = presentation.build_deck(data)
+    except psycopg.OperationalError as exc:
+        return PlainTextResponse(f"Нет подключения к базе: {exc}", status_code=503)
+    except Exception as exc:  # noqa: BLE001 — показать причину вместо пустой ошибки браузера
+        guard.log.exception("презентация не собрана")
+        return PlainTextResponse(f"Презентация не собрана: {guard.describe(exc)}. Отчёт за месяц при этом работает; "
+                                 "если повторяется — пришлите этот текст.", status_code=500)
+    name = presentation.deck_filename(data)
+    disposition = f"attachment; filename=\"itogi-{data.month:%Y-%m}.pptx\"; filename*=UTF-8''{quote(name)}"
+    return Response(body, media_type=PPTX, headers={"Content-Disposition": disposition})
 
 
 def report_file(conn: psycopg.Connection, settings, counter_id: int, month: date, today: date) -> tuple[str, str] | None:

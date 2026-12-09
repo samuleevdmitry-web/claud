@@ -19,6 +19,7 @@ dependencies = [
     "xlrd>=2.0",
     "python-multipart>=0.0.9",  # загрузка файлов на странице «Загрузка файлов»
     "PySocks>=1.7",  # TELEGRAM_PROXY вида socks5h://… — если t.me недоступен напрямую
+    "python-pptx>=1.0",  # «Преза для совещания» в отчёте за месяц
 ]
 
 [project.optional-dependencies]
